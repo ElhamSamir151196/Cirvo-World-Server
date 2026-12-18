@@ -1,0 +1,166 @@
+# Cirvo World Server
+
+Real-time server of the Cirvo virtual office: it keeps every avatar's position, decides every step
+(**authoritative movement**), shows who is in the office (**presence**) and reports join, heartbeat and
+leave signals to the API for **attendance**. It is the "Node.js + WebSockets world server" of the SRS,
+kept apart from the Laravel API so avatar movement never goes through it (SRS §11 Performance).
+
+| Repository | Role |
+|---|---|
+| [Cirvo-Backend](https://github.com/ElhamSamir151196/Cirvo-Backend) | Laravel API: maps, rooms, access rules, tickets, attendance |
+| [Cirvo-Frontend](https://github.com/ElhamSamir151196/Cirvo-Frontend) | React web app: draws the office and talks to this server |
+| **Cirvo-World** (this) | Node.js + TypeScript WebSocket server |
+
+## How it fits together
+
+```
+ App (web / mobile)                    Laravel API                         World server
+ ─────────────────                     ───────────                         ────────────
+ GET  /workspaces/{slug}/world  ──►    map, rooms, can_enter
+ POST /workspaces/{slug}/world/ticket ► signed ticket (60 s) + url
+ WebSocket url ───────────────────────────────────────────────────────►   verifies ticket (shared secret)
+                                       GET /internal/world/workspaces/{id} ◄─ loads map + rooms (service key)
+ move / status / idle ────────────────────────────────────────────────►   checks walls + room access
+ ◄──────────────────────────────────────────────────────── moved / joined / left to everyone
+                                       POST /internal/world/presence  ◄──── joined / heartbeat / left / idle
+                                       → attendance events (source "world")
+```
+
+- **The client never decides where it is.** It asks to step one tile; the server checks the map edge,
+  walls and furniture, and whether the room it steps into is one the ticket allows (private rooms only
+  for listed members and admins). Jumping, walking through walls or into a locked room is impossible
+  even with a modified client (SRS §13.4).
+- **Who you are comes from the ticket**, signed by the API with `WORLD_TICKET_SECRET` (HS256). It holds
+  the user, organization, workspace and the rooms you may enter. It is valid for 60 seconds and **once**.
+- **One avatar per member**: opening the office in a second tab or device takes over and closes the first
+  connection, so connected time is never counted twice.
+- **Heartbeats are server-confirmed**: the server pings every connection every 15 seconds and sends a
+  `heartbeat` to the API at the organization's interval only for connections that answered. A tab
+  that freezes or loses the network stops counting.
+- **The API being down doesn't lose attendance**: presence is queued (up to 20,000 events) and delivered
+  later; each event has its own id, so a batch sent twice is stored once.
+- **Map changes apply live**: active worlds re-read the map and rooms every 30 seconds. Anyone now
+  standing in a wall or in a room that became private is moved to the nearest allowed tile, and clients
+  get `world_updated` so they reload the map.
+
+## Getting started
+
+Requires Node.js 22+ (developed on 24).
+
+```bash
+npm install
+cp .env.example .env     # set WORLD_TICKET_SECRET and WORLD_SERVICE_KEY to the backend's values
+npm run dev              # ws://localhost:8090, health check on http://localhost:8090/health
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8090` | WebSocket + `/health` port (the API tells clients the URL: backend `WORLD_URL`) |
+| `API_URL` | `http://localhost:8000/api/v1` | Laravel API, reachable from this server |
+| `WORLD_TICKET_SECRET` | — | Same as the backend's; at least 32 characters |
+| `WORLD_SERVICE_KEY` | — | Same as the backend's; authenticates this server to the internal API |
+| `ALLOWED_ORIGINS` | *(any)* | Comma-separated browser origins that may connect; apps without an `Origin` header are allowed |
+
+## Scripts
+
+| Command | What it does |
+|---|---|
+| `npm run dev` | Run with reload on change |
+| `npm run build` / `npm start` | Compile to `dist/` / run the compiled server |
+| `npm test` | Vitest: rules, tickets, and the real server with WebSocket clients and a fake API |
+| `npm run lint` / `npm run typecheck` | oxlint / TypeScript |
+
+`docker build -t cirvo-world .` builds a production image (`node dist/index.js`, port 8090).
+
+## Protocol
+
+JSON text frames. Tile coordinates, origin top-left; `x` grows right, `y` grows down.
+
+### 1. Connect
+
+1. `GET /api/v1/workspaces/{slug}/world` — draw the office (`collision` rows: `#` blocked, `.` floor;
+   `rooms` with `area` and `can_enter`; `furniture`; `spawn`).
+2. `POST /api/v1/workspaces/{slug}/world/ticket` → `{ ticket, expires_at, url }`.
+3. Open a WebSocket to `url` and send, within 5 seconds:
+
+```json
+{ "type": "auth", "ticket": "eyJhbGciOiJIUzI1NiIs…" }
+```
+
+A ticket is used once: ask for a new one for every (re)connection.
+
+### 2. Client → server
+
+| Message | Meaning |
+|---|---|
+| `{"type":"move","dir":"up"\|"down"\|"left"\|"right","seq":12}` | Step one tile. `seq` is yours (increasing) and comes back in the answer |
+| `{"type":"status","status":"available"\|"busy"}` | What others see next to your name |
+| `{"type":"idle","idle":true\|false}` | No keyboard / mouse / touch for a while (the web app uses 5 minutes); reported to attendance as idle time |
+| `{"type":"ping"}` | Answered with `{"type":"pong"}` (optional; the server also uses WebSocket pings) |
+| `{"type":"leave"}` | Leave the office (the server closes with 1000) |
+
+Walking speed: after a burst of 3 steps, one step per 100 ms. Send at most one step every ~120 ms while a
+key is held. More than 40 frames per second closes the connection.
+
+### 3. Server → client
+
+| Message | When |
+|---|---|
+| `{"type":"welcome","you":"<user id>","version":"<map version>","players":[Player…]}` | After `auth`; `players` includes you |
+| `{"type":"joined","player":Player}` | Someone arrived |
+| `{"type":"left","id":"<user id>"}` | Someone left or disconnected |
+| `{"type":"moved","id","x","y","dir","room","seq"?}` | Someone stepped (or was moved after a map change). `seq` only in the answer to your own step |
+| `{"type":"rejected","seq","reason","x","y"}` | Your step `seq` was refused: `blocked`, `restricted` (room not allowed) or `too_fast`; `x`/`y` is where you really are |
+| `{"type":"presence","id","status","idle"}` | Someone's status or idle state changed |
+| `{"type":"world_updated","version"}` | The map or rooms changed: reload `GET …/world` |
+| `{"type":"error","code"}` | Sent just before a close with a 4xxx code (below) |
+
+`Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false }`
+
+**Client-side prediction** (optional): move your own avatar immediately, then on `rejected` put it back
+at `x`/`y`. Other avatars only move on `moved`.
+
+### 4. Close codes
+
+| Code | `error.code` | Meaning | What the app should do |
+|---|---|---|---|
+| 1000 | — | You sent `leave` | Nothing |
+| 1001 | — | Server restarting | Reconnect with a new ticket after a short delay |
+| 4000 | `bad_message` | Invalid frame | Fix the client |
+| 4001 | `unauthorized` | Ticket invalid, expired or already used | Ask for a new ticket |
+| 4002 | `replaced` | The same member opened the office elsewhere | Don't reconnect automatically; say so |
+| 4003 | `world_unavailable` | Workspace not found / removed | Go back to the workspace list |
+| 4004 | `auth_timeout` | No `auth` within 5 seconds | Reconnect |
+| 4008 | `rate_limited` | Too many frames | Reconnect, and send less |
+
+Any other drop (network): reconnect with a new ticket, backing off (1 s, 2 s, 4 s … up to 30 s).
+
+## Internal API used by this server
+
+Authenticated with `Authorization: Bearer {WORLD_SERVICE_KEY}`; not for apps.
+
+| Endpoint | Used for |
+|---|---|
+| `GET /api/v1/internal/world/workspaces/{id}` | Map, rooms and the organization's heartbeat interval when a world loads, then every 30 s |
+| `POST /api/v1/internal/world/presence` | `{ events: [{ event_id, user_id, organization_id, connection_id, type }] }` in batches |
+
+## Project structure
+
+```
+src/
+  index.ts      entry point (env, start, graceful shutdown)
+  server.ts     HTTP + WebSocket server, worlds, connections, liveness, presence timers
+  world.ts      one workspace's live state: players, steps, map updates, broadcasts
+  map.ts        geometry over the API's world model: walls, rooms, nearest free tile
+  movement.ts   the step rule and the walking speed limit
+  protocol.ts   message types, validation and close codes
+  ticket.ts     ticket verification (signature, issuer, audience, expiry, single use)
+  api.ts        internal API client and the presence queue
+test/           Vitest: unit tests and end-to-end tests over real WebSockets
+```
+
+## Scaling note
+
+One process holds every workspace it serves in memory. To grow, run several processes and route each
+workspace to one of them (sticky by workspace id); workspaces never share state, so this shards cleanly
+(SRS §11 Scalability). Load-test before promising a concurrency target.

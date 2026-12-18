@@ -1,0 +1,86 @@
+import type { Direction, RejectReason } from './movement.js'
+
+/**
+ * WebSocket protocol (JSON text frames). The first message must be `auth`; anything else, or nothing
+ * within 5 seconds, closes the connection. See README "Protocol" for the full description.
+ */
+export type ClientMessage =
+  | { type: 'auth'; ticket: string }
+  | { type: 'move'; dir: Direction; seq: number }
+  | { type: 'status'; status: PlayerStatus }
+  | { type: 'idle'; idle: boolean }
+  | { type: 'ping' }
+  | { type: 'leave' }
+
+export type PlayerStatus = 'available' | 'busy'
+
+export interface PlayerView {
+  id: string
+  name: string
+  role: string | null
+  x: number
+  y: number
+  dir: Direction
+  room: string | null
+  status: PlayerStatus
+  idle: boolean
+}
+
+export type ServerMessage =
+  | { type: 'welcome'; you: string; version: string; players: PlayerView[] }
+  | { type: 'joined'; player: PlayerView }
+  | { type: 'left'; id: string }
+  | { type: 'moved'; id: string; x: number; y: number; dir: Direction; room: string | null; seq?: number }
+  | { type: 'rejected'; seq: number; reason: RejectReason; x: number; y: number }
+  | { type: 'presence'; id: string; status: PlayerStatus; idle: boolean }
+  | { type: 'world_updated'; version: string }
+  | { type: 'pong' }
+  | { type: 'error'; code: ErrorCode }
+
+/** Close codes (4000-4999 are free for applications). */
+export const CloseCode = {
+  Normal: 1000,
+  ShuttingDown: 1001,
+  BadMessage: 4000,
+  Unauthorized: 4001,
+  Replaced: 4002,
+  WorldUnavailable: 4003,
+  AuthTimeout: 4004,
+  RateLimited: 4008,
+} as const
+
+export type ErrorCode = 'bad_message' | 'unauthorized' | 'replaced' | 'world_unavailable' | 'auth_timeout' | 'rate_limited'
+
+const DIRECTIONS = new Set(['up', 'down', 'left', 'right'])
+const STATUSES = new Set(['available', 'busy'])
+
+/** Parses and validates one client frame; null when it isn't a valid message. */
+export function parseClientMessage(raw: string): ClientMessage | null {
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (typeof data !== 'object' || data === null) return null
+  const message = data as Record<string, unknown>
+
+  switch (message.type) {
+    case 'auth':
+      return typeof message.ticket === 'string' && message.ticket.length > 0 && message.ticket.length < 4096 ? { type: 'auth', ticket: message.ticket } : null
+    case 'move':
+      return typeof message.dir === 'string' && DIRECTIONS.has(message.dir) && Number.isSafeInteger(message.seq)
+        ? { type: 'move', dir: message.dir as Direction, seq: message.seq as number }
+        : null
+    case 'status':
+      return typeof message.status === 'string' && STATUSES.has(message.status) ? { type: 'status', status: message.status as PlayerStatus } : null
+    case 'idle':
+      return typeof message.idle === 'boolean' ? { type: 'idle', idle: message.idle } : null
+    case 'ping':
+      return { type: 'ping' }
+    case 'leave':
+      return { type: 'leave' }
+    default:
+      return null
+  }
+}

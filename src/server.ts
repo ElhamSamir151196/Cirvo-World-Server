@@ -1,0 +1,305 @@
+import { createServer, type IncomingMessage, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { randomUUID } from 'node:crypto'
+import { WebSocketServer, type RawData, type WebSocket } from 'ws'
+import { PresenceReporter, type PresenceType, type WorldApi } from './api.js'
+import type { Config } from './config.js'
+import { StepBudget } from './movement.js'
+import { CloseCode, parseClientMessage, type ClientMessage, type ErrorCode } from './protocol.js'
+import { TicketVerifier, type Ticket } from './ticket.js'
+import { newConnectionId, send, World, type Connection, type Player } from './world.js'
+
+interface LoadedWorld {
+  world: World
+  timers: NodeJS.Timeout[]
+  unloadTimer: NodeJS.Timeout | null
+}
+
+interface Socket {
+  socket: WebSocket
+  alive: boolean
+  connection: Connection | null
+  messages: { second: number; count: number }
+}
+
+export interface WorldServer {
+  port: number
+  /** Live counters for /health and tests. */
+  stats(): { worlds: number; players: number; pendingPresence: number }
+  close(): Promise<void>
+}
+
+export interface Dependencies {
+  config: Config
+  api: WorldApi
+  log?: (message: string) => void
+  now?: () => number
+}
+
+/**
+ * HTTP server with `GET /health` and the WebSocket endpoint. Worlds (one per workspace) are loaded from
+ * the API when their first member arrives and unloaded a minute after the last one leaves.
+ */
+export async function startWorldServer({ config, api, log = console.log, now = Date.now }: Dependencies): Promise<WorldServer> {
+  const tickets = new TicketVerifier(config.ticketSecret, now)
+  const reporter = new PresenceReporter(api, log)
+  const worlds = new Map<string, LoadedWorld>()
+  const loading = new Map<string, Promise<LoadedWorld | null>>()
+  const sockets = new Set<Socket>()
+
+  const http: Server = createServer((request, response) => {
+    if (request.method === 'GET' && request.url === '/health') {
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ status: 'ok', ...stats() }))
+      return
+    }
+    response.writeHead(404).end()
+  })
+
+  const wss = new WebSocketServer({
+    server: http,
+    maxPayload: 4 * 1024,
+    verifyClient: ({ origin }: { origin?: string }) => !origin || config.allowedOrigins.length === 0 || config.allowedOrigins.includes(origin),
+  })
+
+  const report = (connection: Connection, type: PresenceType) =>
+    reporter.push({
+      event_id: randomUUID(),
+      user_id: connection.ticket.userId,
+      organization_id: connection.ticket.organizationId,
+      connection_id: connection.id,
+      type,
+    })
+
+  const stats = () => ({
+    worlds: worlds.size,
+    players: [...worlds.values()].reduce((sum, loaded) => sum + loaded.world.players.size, 0),
+    pendingPresence: reporter.pending,
+  })
+
+  // --- Worlds -------------------------------------------------------------------------------------
+
+  function load(workspaceId: string): Promise<LoadedWorld | null> {
+    const existing = worlds.get(workspaceId)
+    if (existing) return Promise.resolve(existing)
+
+    let pending = loading.get(workspaceId)
+    if (!pending) {
+      pending = api
+        .workspace(workspaceId)
+        .then((model) => {
+          if (!model) return null
+          const loaded: LoadedWorld = { world: new World(model), timers: [], unloadTimer: null }
+          loaded.timers.push(setInterval(() => heartbeat(loaded), Math.max(config.minHeartbeatMs, (model.heartbeat_interval_seconds || 30) * 1000)), setInterval(() => void refresh(workspaceId, loaded), config.refreshIntervalMs))
+          worlds.set(workspaceId, loaded)
+          return loaded
+        })
+        .catch((error: Error) => {
+          log(`workspace ${workspaceId} not loaded: ${error.message}`)
+          return null
+        })
+        .finally(() => loading.delete(workspaceId))
+      loading.set(workspaceId, pending)
+    }
+    return pending
+  }
+
+  /** Server-confirmed heartbeats: only connections that answered the last ping count. */
+  function heartbeat(loaded: LoadedWorld) {
+    for (const player of loaded.world.players.values()) {
+      if (player.connection.alive) report(player.connection, 'heartbeat')
+    }
+  }
+
+  async function refresh(workspaceId: string, loaded: LoadedWorld) {
+    try {
+      const model = await api.workspace(workspaceId)
+      if (!model) {
+        for (const player of loaded.world.players.values()) close(player.connection.socket, CloseCode.WorldUnavailable, 'world_unavailable')
+        return
+      }
+      if (model.version === loaded.world.version) return
+
+      for (const player of loaded.world.update(model)) {
+        loaded.world.broadcast({ type: 'moved', id: player.view.id, x: player.view.x, y: player.view.y, dir: player.view.dir, room: player.view.room })
+      }
+      loaded.world.broadcast({ type: 'world_updated', version: model.version })
+    } catch (error) {
+      log(`workspace ${workspaceId} not refreshed: ${(error as Error).message}`)
+    }
+  }
+
+  function scheduleUnload(workspaceId: string, loaded: LoadedWorld) {
+    if (loaded.world.players.size > 0 || loaded.unloadTimer) return
+    loaded.unloadTimer = setTimeout(() => {
+      if (loaded.world.players.size > 0) {
+        loaded.unloadTimer = null
+        return
+      }
+      loaded.timers.forEach(clearInterval)
+      worlds.delete(workspaceId)
+    }, config.idleWorldMs)
+  }
+
+  // --- Connections --------------------------------------------------------------------------------
+
+  wss.on('connection', (socket: WebSocket, _request: IncomingMessage) => {
+    const state: Socket = { socket, alive: true, connection: null, messages: { second: 0, count: 0 } }
+    sockets.add(state)
+
+    const authTimer = setTimeout(() => close(socket, CloseCode.AuthTimeout, 'auth_timeout'), config.authTimeoutMs)
+    let authenticating = false
+
+    socket.on('pong', () => {
+      state.alive = true
+      if (state.connection) state.connection.alive = true
+    })
+
+    socket.on('message', (data: RawData, isBinary: boolean) => {
+      const second = Math.floor(now() / 1000)
+      if (state.messages.second !== second) state.messages = { second, count: 0 }
+      if (++state.messages.count > config.maxMessagesPerSecond) return close(socket, CloseCode.RateLimited, 'rate_limited')
+
+      const message = isBinary ? null : parseClientMessage(data.toString())
+      if (!message) return close(socket, CloseCode.BadMessage, 'bad_message')
+
+      if (!state.connection) {
+        if (message.type !== 'auth' || authenticating) return close(socket, CloseCode.Unauthorized, 'unauthorized')
+        authenticating = true
+        void authenticate(state, message.ticket).finally(() => clearTimeout(authTimer))
+        return
+      }
+
+      handle(state.connection, message)
+    })
+
+    socket.on('close', () => {
+      clearTimeout(authTimer)
+      sockets.delete(state)
+      if (state.connection) disconnect(state.connection)
+    })
+    socket.on('error', () => socket.terminate())
+  })
+
+  async function authenticate(state: Socket, token: string) {
+    const ticket = await tickets.verify(token)
+    if (!ticket) return close(state.socket, CloseCode.Unauthorized, 'unauthorized')
+
+    const loaded = await load(ticket.workspaceId)
+    if (state.socket.readyState !== state.socket.OPEN) return
+    if (!loaded || loaded.world.model.workspace.organization_id !== ticket.organizationId) return close(state.socket, CloseCode.WorldUnavailable, 'world_unavailable')
+
+    if (loaded.unloadTimer) {
+      clearTimeout(loaded.unloadTimer)
+      loaded.unloadTimer = null
+    }
+    join(state, ticket, loaded.world)
+  }
+
+  function join(state: Socket, ticket: Ticket, world: World) {
+    // One avatar per member: a second tab or device takes over and the first one is closed.
+    const previous = world.players.get(ticket.userId)
+    if (previous) close(previous.connection.socket, CloseCode.Replaced, 'replaced')
+
+    const connection: Connection = {
+      id: newConnectionId(),
+      socket: state.socket,
+      ticket,
+      alive: true,
+      budget: new StepBudget(config.stepIntervalMs, config.stepBurst, now()),
+    }
+    state.connection = connection
+    const player = world.add(connection)
+
+    send(state.socket, { type: 'welcome', you: ticket.userId, version: world.version, players: world.views() })
+    world.broadcast({ type: 'joined', player: { ...player.view } }, ticket.userId)
+    report(connection, 'joined')
+  }
+
+  function handle(connection: Connection, message: ClientMessage) {
+    const loaded = worlds.get(connection.ticket.workspaceId)
+    const player = loaded?.world.players.get(connection.ticket.userId)
+    if (!loaded || player?.connection !== connection) return
+
+    switch (message.type) {
+      case 'move':
+        return move(loaded.world, player, message.dir, message.seq)
+      case 'status':
+        loaded.world.setStatus(player, message.status)
+        return loaded.world.broadcast({ type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
+      case 'idle':
+        if (player.view.idle === message.idle) return
+        player.view.idle = message.idle
+        report(connection, message.idle ? 'idle_started' : 'idle_ended')
+        return loaded.world.broadcast({ type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
+      case 'ping':
+        return send(connection.socket, { type: 'pong' })
+      case 'leave':
+        return close(connection.socket, CloseCode.Normal, 'leave')
+      case 'auth':
+        return close(connection.socket, CloseCode.BadMessage, 'bad_message')
+    }
+  }
+
+  function move(world: World, player: Player, direction: Parameters<World['move']>[1], seq: number) {
+    const result = world.move(player, direction, now())
+    const { id, x, y, dir, room } = player.view
+    if (!result.ok) return send(player.connection.socket, { type: 'rejected', seq, reason: result.reason, x, y })
+
+    send(player.connection.socket, { type: 'moved', id, x, y, dir, room, seq })
+    world.broadcast({ type: 'moved', id, x, y, dir, room }, id)
+  }
+
+  function disconnect(connection: Connection) {
+    const workspaceId = connection.ticket.workspaceId
+    const loaded = worlds.get(workspaceId)
+    if (loaded?.world.remove(connection)) loaded.world.broadcast({ type: 'left', id: connection.ticket.userId })
+    report(connection, 'left')
+    if (loaded) scheduleUnload(workspaceId, loaded)
+  }
+
+  // --- Liveness, presence and lifecycle -----------------------------------------------------------
+
+  const pingTimer = setInterval(() => {
+    for (const state of sockets) {
+      if (!state.alive) {
+        state.socket.terminate()
+        continue
+      }
+      state.alive = false
+      if (state.connection) state.connection.alive = false
+      state.socket.ping()
+    }
+  }, config.pingIntervalMs)
+
+  const flushTimer = setInterval(() => void reporter.flush(), config.presenceFlushMs)
+
+  await new Promise<void>((resolve) => http.listen(config.port, resolve))
+  const port = (http.address() as AddressInfo).port
+
+  return {
+    port,
+    stats,
+    async close() {
+      clearInterval(pingTimer)
+      clearInterval(flushTimer)
+      for (const state of sockets) close(state.socket, CloseCode.ShuttingDown, 'shutting_down')
+      // Let the close handlers queue their `left` events, then deliver what we can.
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      for (const loaded of worlds.values()) {
+        loaded.timers.forEach(clearInterval)
+        if (loaded.unloadTimer) clearTimeout(loaded.unloadTimer)
+      }
+      worlds.clear()
+      await reporter.flush()
+      for (const state of sockets) state.socket.terminate()
+      await new Promise<void>((resolve) => wss.close(() => http.close(() => resolve())))
+    },
+  }
+}
+
+function close(socket: WebSocket, code: number, reason: ErrorCode | 'leave' | 'shutting_down') {
+  if (socket.readyState !== socket.OPEN) return
+  if (code >= 4000) send(socket, { type: 'error', code: reason as ErrorCode })
+  socket.close(code, reason)
+}
