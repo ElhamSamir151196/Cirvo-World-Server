@@ -20,6 +20,8 @@ export interface Config {
   presenceFlushMs: number
   /** Floor for the organization's heartbeat interval (the API allows 10 seconds and more). */
   minHeartbeatMs: number
+  /** People within this many tiles of each other talk (in the hallway, lobbies and open rooms). */
+  proximityRadius: number
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -34,6 +36,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     apiUrl: (env.API_URL ?? 'http://localhost:8000/api/v1').replace(/\/+$/, ''),
     ticketSecret,
     serviceKey,
+    proximityRadius: Number(env.PROXIMITY_RADIUS ?? defaults.proximityRadius),
     allowedOrigins: (env.ALLOWED_ORIGINS ?? '')
       .split(',')
       .map((origin) => origin.trim())
@@ -51,4 +54,5 @@ export const defaults = {
   maxMessagesPerSecond: 40,
   presenceFlushMs: 2_000,
   minHeartbeatMs: 10_000,
+  proximityRadius: 3,
 } satisfies Partial<Config>

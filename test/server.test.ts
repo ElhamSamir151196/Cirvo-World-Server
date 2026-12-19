@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { PresenceReporter } from '../src/api.js'
 import { CloseCode } from '../src/protocol.js'
 import { startWorldServer, type WorldServer } from '../src/server.js'
-import { BOARD, Client, eventually, FakeApi, ORG, sleep, STUDIO, testConfig, ticket, worldModel } from './helpers.js'
+import { jwtVerify } from 'jose'
+import { BOARD, Client, eventually, FakeApi, ORG, SECRET, sleep, STUDIO, testConfig, ticket, WORKSPACE, worldModel } from './helpers.js'
 
 let api: FakeApi
 let server: WorldServer
@@ -30,11 +31,73 @@ afterEach(async () => {
   await server.close()
 })
 
+async function walk(client: Client, steps: string[], startSeq = 1) {
+  let seq = startSeq
+  for (const dir of steps) {
+    client.send({ type: 'move', dir, seq })
+    await client.next('moved', (message) => message.seq === seq)
+    seq += 1
+    await sleep(110)
+  }
+}
+
+describe('conversations', () => {
+  it('puts people standing close in one conversation, with a media pass for each', async () => {
+    const nour = await enter()
+    const omar = await enter({ sub: 'user-omar', name: 'Omar Haddad', role: 'mentor' })
+
+    const mine = await nour.client.next('media')
+    const his = await omar.client.next('media')
+    expect(mine.space).toMatchObject({ kind: 'nearby', room: null })
+    expect(mine.space!.id).toMatch(/^near-[0-9a-f-]{36}$/)
+    expect(his.space!.id).toBe(mine.space!.id)
+    expect(await nour.client.next('spaces')).toEqual({ type: 'spaces', players: { 'user-nour': mine.space!.id, 'user-omar': mine.space!.id } })
+
+    const { payload } = await jwtVerify(mine.space!.pass, new TextEncoder().encode(SECRET), { issuer: 'cirvo-world', audience: 'cirvo-api' })
+    expect(payload).toMatchObject({ sub: 'user-nour', org: ORG, ws: WORKSPACE, space: mine.space!.id, kind: 'nearby', room: null })
+    expect(payload.exp! - payload.iat!).toBe(60)
+
+    // A fresh pass on request.
+    nour.client.send({ type: 'media_pass' })
+    expect((await nour.client.next('media')).space).toMatchObject({ id: mine.space!.id })
+
+    // Walking away ends it for both; the API is told to disconnect them from the media room.
+    await walk(nour.client, ['left', 'left', 'left'])
+    expect((await nour.client.next('media')).space).toBeNull()
+    expect((await omar.client.next('media')).space).toBeNull()
+    await eventually(() =>
+      expect(api.mediaLeftEvents.toSorted((a, b) => a.user_id.localeCompare(b.user_id))).toEqual([
+        { user_id: 'user-nour', organization_id: ORG, workspace_id: WORKSPACE, space: mine.space!.id },
+        { user_id: 'user-omar', organization_id: ORG, workspace_id: WORKSPACE, space: mine.space!.id },
+      ]),
+    )
+  })
+
+  it('puts everyone in a meeting room in its conversation, and leaves busy people alone in the hallway', async () => {
+    const nour = await enter({ rooms: [STUDIO, BOARD] })
+    const omar = await enter({ sub: 'user-omar', name: 'Omar Haddad' })
+    await nour.client.next('media')
+
+    omar.client.send({ type: 'status', status: 'busy' })
+    expect((await nour.client.next('media')).space).toBeNull()
+
+    // Into the Board room (a meeting room): a conversation even alone, the room's own.
+    const right = nour.welcome.players.find((player) => player.id === 'user-nour')!.x < 5 ? ['right'] : []
+    await walk(nour.client, [...right, 'up'])
+    const meeting = await nour.client.next('media', (message) => message.space !== null)
+    expect(meeting.space).toMatchObject({ id: `room-${BOARD}`, kind: 'room', room: BOARD })
+
+    // Leaving the office leaves the conversation.
+    nour.client.close()
+    await eventually(() => expect(api.mediaLeftEvents).toContainEqual({ user_id: 'user-nour', organization_id: ORG, workspace_id: WORKSPACE, space: `room-${BOARD}` }))
+  })
+})
+
 describe('world server', () => {
   it('welcomes members, shows them to each other and reports presence', async () => {
     const nour = await enter()
     expect(nour.welcome).toMatchObject({ you: 'user-nour', version: 'v1' })
-    expect(nour.welcome.players).toEqual([{ id: 'user-nour', name: 'Nour Khalil', role: 'student', x: 4, y: 3, dir: 'down', room: null, status: 'available', idle: false }])
+    expect(nour.welcome.players).toEqual([{ id: 'user-nour', name: 'Nour Khalil', role: 'student', x: 4, y: 3, dir: 'down', room: null, status: 'available', idle: false, space: null }])
 
     const omar = await enter({ sub: 'user-omar', name: 'Omar Haddad', role: 'mentor' })
     // Arrivals don't stand on top of each other.

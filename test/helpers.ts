@@ -1,6 +1,6 @@
 import { SignJWT } from 'jose'
 import WebSocket from 'ws'
-import type { PresenceEvent, WorldApi } from '../src/api.js'
+import type { MediaLeftEvent, PresenceEvent, WorldApi } from '../src/api.js'
 import { defaults, type Config } from '../src/config.js'
 import type { WorkspaceWorld } from '../src/map.js'
 import type { ServerMessage } from '../src/protocol.js'
@@ -39,6 +39,7 @@ export function worldModel(overrides: Partial<WorkspaceWorld> = {}): WorkspaceWo
 
 export class FakeApi implements WorldApi {
   events: PresenceEvent[] = []
+  mediaLeftEvents: MediaLeftEvent[] = []
   worlds = new Map<string, WorkspaceWorld>([[WORKSPACE, worldModel()]])
   failPresence = false
 
@@ -49,6 +50,10 @@ export class FakeApi implements WorldApi {
   async presence(events: PresenceEvent[]) {
     if (this.failPresence) throw new Error('API down')
     this.events.push(...events)
+  }
+
+  async mediaLeft(events: MediaLeftEvent[]) {
+    this.mediaLeftEvents.push(...events)
   }
 }
 

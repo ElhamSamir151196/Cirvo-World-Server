@@ -2,10 +2,11 @@ import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { randomUUID } from 'node:crypto'
 import { WebSocketServer, type RawData, type WebSocket } from 'ws'
-import { PresenceReporter, type PresenceType, type WorldApi } from './api.js'
+import { MediaLeftReporter, PresenceReporter, type PresenceType, type WorldApi } from './api.js'
 import type { Config } from './config.js'
 import { StepBudget } from './movement.js'
 import { CloseCode, parseClientMessage, type ClientMessage, type ErrorCode } from './protocol.js'
+import { PassSigner } from './passes.js'
 import { TicketVerifier, type Ticket } from './ticket.js'
 import { newConnectionId, send, World, type Connection, type Player } from './world.js'
 
@@ -43,6 +44,8 @@ export interface Dependencies {
 export async function startWorldServer({ config, api, log = console.log, now = Date.now }: Dependencies): Promise<WorldServer> {
   const tickets = new TicketVerifier(config.ticketSecret, now)
   const reporter = new PresenceReporter(api, log)
+  const mediaLeft = new MediaLeftReporter(api, log)
+  const passes = new PassSigner(config.ticketSecret, now)
   const worlds = new Map<string, LoadedWorld>()
   const loading = new Map<string, Promise<LoadedWorld | null>>()
   const sockets = new Set<Socket>()
@@ -69,6 +72,14 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       organization_id: connection.ticket.organizationId,
       connection_id: connection.id,
       type,
+    })
+
+  const leftSpace = (connection: Connection, space: string) =>
+    mediaLeft.push({
+      user_id: connection.ticket.userId,
+      organization_id: connection.ticket.organizationId,
+      workspace_id: connection.ticket.workspaceId,
+      space,
     })
 
   const stats = () => ({
@@ -124,6 +135,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         loaded.world.broadcast({ type: 'moved', id: player.view.id, x: player.view.x, y: player.view.y, dir: player.view.dir, room: player.view.room })
       }
       loaded.world.broadcast({ type: 'world_updated', version: model.version })
+      spaces(loaded.world)
     } catch (error) {
       log(`workspace ${workspaceId} not refreshed: ${(error as Error).message}`)
     }
@@ -199,7 +211,10 @@ export async function startWorldServer({ config, api, log = console.log, now = D
   function join(state: Socket, ticket: Ticket, world: World) {
     // One avatar per member: a second tab or device takes over and the first one is closed.
     const previous = world.players.get(ticket.userId)
-    if (previous) close(previous.connection.socket, CloseCode.Replaced, 'replaced')
+    if (previous) {
+      close(previous.connection.socket, CloseCode.Replaced, 'replaced')
+      if (previous.space) leftSpace(previous.connection, previous.space.id)
+    }
 
     const connection: Connection = {
       id: newConnectionId(),
@@ -214,6 +229,31 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     send(state.socket, { type: 'welcome', you: ticket.userId, version: world.version, players: world.views() })
     world.broadcast({ type: 'joined', player: { ...player.view } }, ticket.userId)
     report(connection, 'joined')
+    spaces(world)
+  }
+
+  // --- Conversations ------------------------------------------------------------------------------
+
+  /** Recomputes conversations; tells everyone who talks with whom, and each changed player their pass. */
+  function spaces(world: World) {
+    const changes = world.updateSpaces(config.proximityRadius)
+    if (changes.length === 0) return
+
+    world.broadcast({ type: 'spaces', players: Object.fromEntries(changes.map(({ player, to }) => [player.view.id, to?.id ?? null])) })
+    for (const { player, from } of changes) {
+      if (from) leftSpace(player.connection, from.id)
+      void sendMedia(player)
+    }
+  }
+
+  async function sendMedia(player: Player) {
+    const space = player.space
+    if (!space) return send(player.connection.socket, { type: 'media', space: null })
+
+    const { ticket } = player.connection
+    const pass = await passes.sign({ userId: ticket.userId, organizationId: ticket.organizationId, workspaceId: ticket.workspaceId }, space)
+    // They may have walked on while the pass was signed: only the current conversation counts.
+    if (player.space?.id === space.id) send(player.connection.socket, { type: 'media', space: { ...space, pass } })
   }
 
   function handle(connection: Connection, message: ClientMessage) {
@@ -226,7 +266,10 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         return move(loaded.world, player, message.dir, message.seq)
       case 'status':
         loaded.world.setStatus(player, message.status)
-        return loaded.world.broadcast({ type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
+        loaded.world.broadcast({ type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
+        return spaces(loaded.world)
+      case 'media_pass':
+        return void sendMedia(player)
       case 'idle':
         if (player.view.idle === message.idle) return
         player.view.idle = message.idle
@@ -248,12 +291,18 @@ export async function startWorldServer({ config, api, log = console.log, now = D
 
     send(player.connection.socket, { type: 'moved', id, x, y, dir, room, seq })
     world.broadcast({ type: 'moved', id, x, y, dir, room }, id)
+    spaces(world)
   }
 
   function disconnect(connection: Connection) {
     const workspaceId = connection.ticket.workspaceId
     const loaded = worlds.get(workspaceId)
-    if (loaded?.world.remove(connection)) loaded.world.broadcast({ type: 'left', id: connection.ticket.userId })
+    const player = loaded?.world.players.get(connection.ticket.userId)
+    if (loaded?.world.remove(connection)) {
+      loaded.world.broadcast({ type: 'left', id: connection.ticket.userId })
+      if (player?.space) leftSpace(connection, player.space.id)
+      spaces(loaded.world)
+    }
     report(connection, 'left')
     if (loaded) scheduleUnload(workspaceId, loaded)
   }
@@ -272,7 +321,10 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     }
   }, config.pingIntervalMs)
 
-  const flushTimer = setInterval(() => void reporter.flush(), config.presenceFlushMs)
+  const flushTimer = setInterval(() => {
+    void reporter.flush()
+    void mediaLeft.flush()
+  }, config.presenceFlushMs)
 
   await new Promise<void>((resolve) => http.listen(config.port, resolve))
   const port = (http.address() as AddressInfo).port
@@ -291,7 +343,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         if (loaded.unloadTimer) clearTimeout(loaded.unloadTimer)
       }
       worlds.clear()
-      await reporter.flush()
+      await Promise.all([reporter.flush(), mediaLeft.flush()])
       for (const state of sockets) state.socket.terminate()
       await new Promise<void>((resolve) => wss.close(() => http.close(() => resolve())))
     },

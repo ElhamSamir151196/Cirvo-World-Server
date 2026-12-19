@@ -1,4 +1,5 @@
 import type { Direction, RejectReason } from './movement.js'
+import type { SpaceKind } from './spaces.js'
 
 /**
  * WebSocket protocol (JSON text frames). The first message must be `auth`; anything else, or nothing
@@ -11,6 +12,8 @@ export type ClientMessage =
   | { type: 'idle'; idle: boolean }
   | { type: 'ping' }
   | { type: 'leave' }
+  /** A fresh pass for the current conversation (the last one expired before it was used). */
+  | { type: 'media_pass' }
 
 export type PlayerStatus = 'available' | 'busy'
 
@@ -24,6 +27,16 @@ export interface PlayerView {
   room: string | null
   status: PlayerStatus
   idle: boolean
+  /** The conversation this player is in (see spaces.ts), so apps can show who talks with whom. */
+  space: string | null
+}
+
+/** Sent to you only: the conversation you are in now, with a pass for the media token. */
+export interface MediaSpace {
+  id: string
+  kind: SpaceKind
+  room: string | null
+  pass: string
 }
 
 export type ServerMessage =
@@ -34,6 +47,9 @@ export type ServerMessage =
   | { type: 'rejected'; seq: number; reason: RejectReason; x: number; y: number }
   | { type: 'presence'; id: string; status: PlayerStatus; idle: boolean }
   | { type: 'world_updated'; version: string }
+  | { type: 'media'; space: MediaSpace | null }
+  /** Conversations that changed: player id → space id (null = not in one). */
+  | { type: 'spaces'; players: Record<string, string | null> }
   | { type: 'pong' }
   | { type: 'error'; code: ErrorCode }
 
@@ -80,6 +96,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return { type: 'ping' }
     case 'leave':
       return { type: 'leave' }
+    case 'media_pass':
+      return { type: 'media_pass' }
     default:
       return null
   }

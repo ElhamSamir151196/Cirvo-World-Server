@@ -24,6 +24,10 @@ kept apart from the Laravel API so avatar movement never goes through it (SRS §
  ◄──────────────────────────────────────────────────────── moved / joined / left to everyone
                                        POST /internal/world/presence  ◄──── joined / heartbeat / left / idle
                                        → attendance events (source "world")
+ ◄──────────────────────────────────────────────────────── media {space, pass} (your conversation)
+ POST /media/token {pass}  ──────►     checks pass + room → LiveKit token
+ LiveKit (audio / video / screen) ◄──  token
+                                       POST /internal/world/media/left ◄─── walked away → removed from LiveKit room
 ```
 
 - **The client never decides where it is.** It asks to step one tile; the server checks the map edge,
@@ -39,6 +43,10 @@ kept apart from the Laravel API so avatar movement never goes through it (SRS §
   that freezes or loses the network stops counting.
 - **The API being down doesn't lose attendance**: presence is queued (up to 20,000 events) and delivered
   later; each event has its own id, so a batch sent twice is stored once.
+- **Who talks with whom is decided here**, from where people stand (see "Conversations" below). The
+  server hands each member a short **media pass** for their conversation; the API trades it for a
+  LiveKit token. When someone walks away, the API is told to remove them from that media room, so a
+  modified client can't keep listening.
 - **Map changes apply live**: active worlds re-read the map and rooms every 30 seconds. Anyone now
   standing in a wall or in a room that became private is moved to the nearest allowed tile, and clients
   get `world_updated` so they reload the map.
@@ -98,6 +106,7 @@ A ticket is used once: ask for a new one for every (re)connection.
 | `{"type":"idle","idle":true\|false}` | No keyboard / mouse / touch for a while (the web app uses 5 minutes); reported to attendance as idle time |
 | `{"type":"ping"}` | Answered with `{"type":"pong"}` (optional; the server also uses WebSocket pings) |
 | `{"type":"leave"}` | Leave the office (the server closes with 1000) |
+| `{"type":"media_pass"}` | A fresh pass for your current conversation (answered with `media`) |
 
 Walking speed: after a burst of 3 steps, one step per 100 ms. Send at most one step every ~120 ms while a
 key is held. More than 40 frames per second closes the connection.
@@ -113,9 +122,23 @@ key is held. More than 40 frames per second closes the connection.
 | `{"type":"rejected","seq","reason","x","y"}` | Your step `seq` was refused: `blocked`, `restricted` (room not allowed) or `too_fast`; `x`/`y` is where you really are |
 | `{"type":"presence","id","status","idle"}` | Someone's status or idle state changed |
 | `{"type":"world_updated","version"}` | The map or rooms changed: reload `GET …/world` |
+| `{"type":"media","space":{"id","kind":"nearby"\|"room","room","pass"}\|null}` | To you only: the conversation you are in now (`null` = none). Trade `pass` (valid 60 s) at `POST /api/v1/media/token` and connect to LiveKit; on `null` disconnect |
+| `{"type":"spaces","players":{"<user id>":"<space id>"\|null}}` | Conversations changed (only the players that changed), so apps can show who talks with whom |
 | `{"type":"error","code"}` | Sent just before a close with a 4xxx code (below) |
 
-`Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false }`
+`Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false, "space": "<space id>"|null }`
+
+### 5. Conversations
+
+| Where you stand | Conversation |
+|---|---|
+| Meeting or guest room | Everyone in the room (`room-{room id}`), wherever they stand in it, busy or not, even alone |
+| Focus room | None: a quiet room |
+| Hallway, lobby or open room | Everyone within `PROXIMITY_RADIUS` tiles (default 3) of someone in the group, in the same room or both in the hallway (walls stop sound): `near-{uuid}`. Busy members are left out |
+
+A group keeps its id while people join, leave or groups merge (the id most members already had), so
+those already talking stay connected. What you may publish there (microphone, camera, screen) comes
+from the room's media settings in the API (Rooms → Access rules); in the hallway: microphone and camera.
 
 **Client-side prediction** (optional): move your own avatar immediately, then on `rejected` put it back
 at `x`/`y`. Other avatars only move on `moved`.
@@ -143,6 +166,7 @@ Authenticated with `Authorization: Bearer {WORLD_SERVICE_KEY}`; not for apps.
 |---|---|
 | `GET /api/v1/internal/world/workspaces/{id}` | Map, rooms and the organization's heartbeat interval when a world loads, then every 30 s |
 | `POST /api/v1/internal/world/presence` | `{ events: [{ event_id, user_id, organization_id, connection_id, type }] }` in batches |
+| `POST /api/v1/internal/world/media/left` | `{ events: [{ user_id, organization_id, workspace_id, space }] }`: disconnect them from that media room |
 
 ## Project structure
 
@@ -155,7 +179,9 @@ src/
   movement.ts   the step rule and the walking speed limit
   protocol.ts   message types, validation and close codes
   ticket.ts     ticket verification (signature, issuer, audience, expiry, single use)
-  api.ts        internal API client and the presence queue
+  spaces.ts     conversations: meeting rooms, quiet rooms, nearby groups with stable ids
+  passes.ts     media passes for the API's media token
+  api.ts        internal API client and the presence / media-left queues
 test/           Vitest: unit tests and end-to-end tests over real WebSockets
 ```
 

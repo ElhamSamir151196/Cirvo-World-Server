@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws'
 import { Geometry, key, type WorkspaceWorld } from './map.js'
 import { step, StepBudget, type Direction, type MoveResult } from './movement.js'
 import type { PlayerStatus, PlayerView, ServerMessage } from './protocol.js'
+import { computeSpaces, type Space } from './spaces.js'
 import type { Ticket } from './ticket.js'
 
 /** One open WebSocket of one member. */
@@ -18,6 +19,14 @@ export interface Connection {
 export interface Player {
   view: PlayerView
   connection: Connection
+  space: Space | null
+}
+
+/** A player whose conversation changed. */
+export interface SpaceChange {
+  player: Player
+  from: Space | null
+  to: Space | null
 }
 
 export const newConnectionId = () => `world-${randomUUID()}`
@@ -48,6 +57,7 @@ export class World {
     const tile = this.geometry.nearestFree(this.model.spawn, ticket.rooms, this.occupied()) ?? this.model.spawn
     const player: Player = {
       connection,
+      space: null,
       view: {
         id: ticket.userId,
         name: ticket.name,
@@ -58,6 +68,7 @@ export class World {
         room: this.geometry.roomAt(tile.x, tile.y)?.id ?? null,
         status: 'available',
         idle: false,
+        space: null,
       },
     }
     this.players.set(ticket.userId, player)
@@ -107,6 +118,27 @@ export class World {
       player.view.room = this.geometry.roomAt(player.view.x, player.view.y)?.id ?? null
     }
     return moved
+  }
+
+  /**
+   * Recomputes who talks with whom (after anyone moved, arrived, left or changed status) and returns
+   * the players whose conversation changed.
+   */
+  updateSpaces(radius: number): SpaceChange[] {
+    const players = [...this.players.values()]
+    const previous = new Map(players.map((player) => [player.view.id, player.space]))
+    const rooms = new Map(this.model.rooms.map((room) => [room.id, room]))
+    const next = computeSpaces(players.map((player) => player.view), rooms, radius, previous)
+
+    const changes: SpaceChange[] = []
+    for (const player of players) {
+      const to = next.get(player.view.id) ?? null
+      if ((player.space?.id ?? null) === (to?.id ?? null)) continue
+      changes.push({ player, from: player.space, to })
+      player.space = to
+      player.view.space = to?.id ?? null
+    }
+    return changes
   }
 
   views(): PlayerView[] {
