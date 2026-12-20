@@ -69,6 +69,12 @@ npm run dev              # ws://localhost:8090, health check on http://localhost
 | `WORLD_SERVICE_KEY` | — | Same as the backend's; authenticates this server to the internal API |
 | `ALLOWED_ORIGINS` | *(any)* | Comma-separated browser origins that may connect; apps without an `Origin` header are allowed |
 
+## Production
+
+This server runs as the `world` container of the backend's Docker stack, behind Caddy at
+`wss://<world domain>` (see `DEPLOY.md` in the Cirvo-Backend repository). The stack builds it from this
+repository with the `Dockerfile` here, so this folder must be cloned next to `Cirvo-Backend` on the server.
+
 ## Scripts
 
 | Command | What it does |
