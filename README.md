@@ -9,7 +9,7 @@ kept apart from the Laravel API so avatar movement never goes through it (SRS §
 |---|---|
 | [Cirvo-Backend](https://github.com/ElhamSamir151196/Cirvo-Backend) | Laravel API: maps, rooms, access rules, tickets, attendance |
 | [Cirvo-Frontend](https://github.com/ElhamSamir151196/Cirvo-Frontend) | React web app: draws the office and talks to this server |
-| **Cirvo-World** (this) | Node.js + TypeScript WebSocket server |
+| **Cirvo-World-Server** (this) | Node.js + TypeScript WebSocket server |
 
 ## How it fits together
 
