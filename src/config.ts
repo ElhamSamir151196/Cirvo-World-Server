@@ -17,6 +17,9 @@ export interface Config {
   idleWorldMs: number
   /** Client frames allowed per second before the connection is closed. */
   maxMessagesPerSecond: number
+  /** Room messages one person may send within `chatWindowMs`. */
+  chatBurst: number
+  chatWindowMs: number
   presenceFlushMs: number
   /** Floor for the organization's heartbeat interval (the API allows 10 seconds and more). */
   minHeartbeatMs: number
@@ -52,6 +55,8 @@ export const defaults = {
   refreshIntervalMs: 30_000,
   idleWorldMs: 60_000,
   maxMessagesPerSecond: 40,
+  chatBurst: 8,
+  chatWindowMs: 10_000,
   presenceFlushMs: 2_000,
   minHeartbeatMs: 10_000,
   proximityRadius: 3,

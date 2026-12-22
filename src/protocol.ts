@@ -14,6 +14,8 @@ export type ClientMessage =
   | { type: 'leave' }
   /** A fresh pass for the current conversation (the last one expired before it was used). */
   | { type: 'media_pass' }
+  /** A message to everyone in the room you are in. */
+  | { type: 'chat'; text: string }
 
 export type PlayerStatus = 'available' | 'busy'
 
@@ -39,6 +41,22 @@ export interface MediaSpace {
   pass: string
 }
 
+/** A room message. Delivered live and never stored. */
+export interface ChatMessage {
+  id: string
+  from: string
+  name: string
+  room: string
+  text: string
+  /** Server time (ms). */
+  at: number
+}
+
+/** `no_room`: you are in the hallway. `not_allowed`: the guest link doesn't allow chat. */
+export type ChatRefusal = 'no_room' | 'not_allowed' | 'too_fast'
+
+export const MAX_CHAT_LENGTH = 500
+
 export type ServerMessage =
   | { type: 'welcome'; you: string; version: string; players: PlayerView[] }
   | { type: 'joined'; player: PlayerView }
@@ -50,6 +68,8 @@ export type ServerMessage =
   | { type: 'media'; space: MediaSpace | null }
   /** Conversations that changed: player id → space id (null = not in one). */
   | { type: 'spaces'; players: Record<string, string | null> }
+  | ({ type: 'chat' } & ChatMessage)
+  | { type: 'chat_refused'; reason: ChatRefusal }
   | { type: 'pong' }
   | { type: 'error'; code: ErrorCode }
 
@@ -100,6 +120,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       return { type: 'leave' }
     case 'media_pass':
       return { type: 'media_pass' }
+    case 'chat': {
+      const text = typeof message.text === 'string' ? message.text.trim() : ''
+      return text.length > 0 && text.length <= MAX_CHAT_LENGTH ? { type: 'chat', text } : null
+    }
     default:
       return null
   }

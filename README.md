@@ -113,6 +113,7 @@ A ticket is used once: ask for a new one for every (re)connection.
 | `{"type":"ping"}` | Answered with `{"type":"pong"}` (optional; the server also uses WebSocket pings) |
 | `{"type":"leave"}` | Leave the office (the server closes with 1000) |
 | `{"type":"media_pass"}` | A fresh pass for your current conversation (answered with `media`) |
+| `{"type":"chat","text":"Hello"}` | A message to the people in your room (1–500 characters after trimming; at most 8 in 10 seconds) |
 
 Walking speed: after a burst of 3 steps, one step per 100 ms. Send at most one step every ~120 ms while a
 key is held. More than 40 frames per second closes the connection.
@@ -130,6 +131,8 @@ key is held. More than 40 frames per second closes the connection.
 | `{"type":"world_updated","version"}` | The map or rooms changed: reload `GET …/world` |
 | `{"type":"media","space":{"id","kind":"nearby"\|"room","room","pass"}\|null}` | To you only: the conversation you are in now (`null` = none). Trade `pass` (valid 60 s) at `POST /api/v1/media/token` and connect to LiveKit; on `null` disconnect |
 | `{"type":"spaces","players":{"<user id>":"<space id>"\|null}}` | Conversations changed (only the players that changed), so apps can show who talks with whom |
+| `{"type":"chat","id","from","name","room","text","at"}` | A message in the room you are in (your own too); `at` is the server time in ms. Live only: nothing is stored, and people who come in later don't get it |
+| `{"type":"chat_refused","reason"}` | Your message wasn't sent: `no_room` (you are in the hallway), `not_allowed` (the guest link doesn't allow chat) or `too_fast` |
 | `{"type":"error","code"}` | Sent just before a close with a 4xxx code (below) |
 
 `Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|"guest"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false, "space": "<space id>"|null }`
@@ -142,6 +145,7 @@ A guest (from a public guest link) connects the same way with a ticket from
 - they start in that room and can't leave it (`restricted`), not even into the hallway;
 - they only hear about people in the room: someone walking in is `joined`, walking out is `left`;
 - they don't count for attendance;
+- they write and read room messages only when the ticket has `chat: true` (the link's Chat permission);
 - they are disconnected (4005) when `until` passes, or when the API's `guests` list no longer has them
   (revoked link, room closed to guests; checked every 30 s).
 

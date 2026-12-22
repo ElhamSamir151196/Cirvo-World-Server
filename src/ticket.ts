@@ -11,6 +11,8 @@ export interface Ticket {
   rooms: Set<string>
   /** A guest from a guest link: stays inside their one room and only sees the people in it. */
   guest: boolean
+  /** May write and read room messages: members always, guests when their link allows it. */
+  chat: boolean
   /** When the visit ends (guests), in ms. */
   until: number | null
   expiresAt: number
@@ -62,6 +64,7 @@ export class TicketVerifier {
         workspaceId: payload.ws,
         rooms: new Set(rooms as string[]),
         guest,
+        chat: !guest || payload.chat === true,
         until,
         expiresAt,
       }

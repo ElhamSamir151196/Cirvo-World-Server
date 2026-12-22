@@ -344,6 +344,58 @@ describe('guests', () => {
     expect(api.events.some((item) => item.user_id === 'guest-nadia')).toBe(false)
   })
 
+  it('delivers room messages only to the people in the room', async () => {
+    const guest = await enter(visitor)
+    const nour = await enter({ rooms: [STUDIO, BOARD] })
+    const omar = await enter({ sub: 'user-omar', name: 'Omar Haddad' })
+
+    // In the hallway there is no room to write to.
+    nour.client.send({ type: 'chat', text: 'Hello?' })
+    expect(await nour.client.next('chat_refused')).toEqual({ type: 'chat_refused', reason: 'no_room' })
+
+    const right = nour.welcome.players.find((player) => player.id === 'user-nour')!.x < 5 ? ['right'] : []
+    await walk(nour.client, [...right, 'up'])
+    await guest.client.next('joined')
+
+    guest.client.send({ type: 'chat', text: '  Good morning  ' })
+    const message = await nour.client.next('chat')
+    expect(message).toMatchObject({ from: 'guest-nadia', name: 'Nadia Visitor', room: BOARD, text: 'Good morning' })
+    expect(await guest.client.next('chat')).toEqual(message)
+    nour.client.send({ type: 'chat', text: 'Welcome!' })
+    expect(await guest.client.next('chat')).toMatchObject({ from: 'user-nour', text: 'Welcome!' })
+
+    // The member outside heard nothing.
+    omar.client.send({ type: 'ping' })
+    await omar.client.next('pong')
+    expect(omar.client.messages.filter((item) => item.type === 'chat')).toEqual([])
+  })
+
+  it('keeps a guest out of the chat when their link does not allow it', async () => {
+    const quiet = await enter({ ...visitor, chat: false })
+    const other = await enter({ ...visitor, sub: 'guest-sami', name: 'Sami' })
+
+    quiet.client.send({ type: 'chat', text: 'Hi' })
+    expect(await quiet.client.next('chat_refused')).toMatchObject({ reason: 'not_allowed' })
+    other.client.send({ type: 'chat', text: 'Anyone here?' })
+    await other.client.next('chat')
+    quiet.client.send({ type: 'ping' })
+    await quiet.client.next('pong')
+    expect(quiet.client.messages.filter((item) => item.type === 'chat')).toEqual([])
+  })
+
+  it('limits how fast someone can write, and refuses empty or very long messages', async () => {
+    const { client } = await enter(visitor)
+    for (let i = 0; i < 9; i++) client.send({ type: 'chat', text: `Message ${i}` })
+    expect(await client.next('chat', (message) => message.text === 'Message 7')).toBeTruthy()
+    expect(await client.next('chat_refused')).toMatchObject({ reason: 'too_fast' })
+
+    client.send({ type: 'chat', text: 'x'.repeat(501) })
+    expect(await client.whenClosed()).toMatchObject({ code: 4000 })
+    const second = await enter({ ...visitor, sub: 'guest-sami' })
+    second.client.send({ type: 'chat', text: '   ' })
+    expect(await second.client.whenClosed()).toMatchObject({ code: 4000 })
+  })
+
   it('ends the visit when the API no longer lists the guest, when it expires, or when the room is gone', async () => {
     await server.close()
     await start({ refreshIntervalMs: 60, pingIntervalMs: 60 })

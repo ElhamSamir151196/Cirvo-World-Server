@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import { Geometry, key, type Tile, type WorkspaceWorld } from './map.js'
 import { step, StepBudget, type Direction, type MoveResult } from './movement.js'
-import type { PlayerStatus, PlayerView, ServerMessage } from './protocol.js'
+import type { ChatMessage, PlayerStatus, PlayerView, ServerMessage } from './protocol.js'
 import { computeSpaces, type Space } from './spaces.js'
 import type { Ticket } from './ticket.js'
 
@@ -14,6 +14,8 @@ export interface Connection {
   ticket: Ticket
   alive: boolean
   budget: StepBudget
+  /** When their latest room messages were sent (ms), to limit flooding. */
+  chats: number[]
   /** When they came in (ms). */
   since: number
 }
@@ -208,6 +210,14 @@ export class World {
       }
       const seen = all.filter(([id]) => viewer.sees!.has(id))
       if (seen.length > 0) send(viewer.connection.socket, { type: 'spaces', players: Object.fromEntries(seen) })
+    }
+  }
+
+  /** To everyone in the room who may chat, the sender included. */
+  publishChat(message: ChatMessage) {
+    const frame = JSON.stringify({ type: 'chat', ...message })
+    for (const { view, connection } of this.players.values()) {
+      if (view.room === message.room && connection.ticket.chat) send(connection.socket, frame)
     }
   }
 

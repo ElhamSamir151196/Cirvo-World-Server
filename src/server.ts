@@ -5,7 +5,7 @@ import { WebSocketServer, type RawData, type WebSocket } from 'ws'
 import { MediaLeftReporter, PresenceReporter, type PresenceType, type WorldApi } from './api.js'
 import type { Config } from './config.js'
 import { StepBudget } from './movement.js'
-import { CloseCode, parseClientMessage, type ClientMessage, type ErrorCode } from './protocol.js'
+import { CloseCode, parseClientMessage, type ChatRefusal, type ClientMessage, type ErrorCode } from './protocol.js'
 import { PassSigner } from './passes.js'
 import { TicketVerifier, type Ticket } from './ticket.js'
 import { newConnectionId, send, World, type Connection, type Player } from './world.js'
@@ -244,6 +244,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       ticket,
       alive: true,
       budget: new StepBudget(config.stepIntervalMs, config.stepBurst, now()),
+      chats: [],
       since: now(),
     }
     const player = world.add(connection)
@@ -292,6 +293,8 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         loaded.world.setStatus(player, message.status)
         loaded.world.publish(player, { type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
         return spaces(loaded.world)
+      case 'chat':
+        return chat(loaded.world, player, message.text)
       case 'media_pass':
         return void sendMedia(player)
       case 'idle':
@@ -306,6 +309,20 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       case 'auth':
         return close(connection.socket, CloseCode.BadMessage, 'bad_message')
     }
+  }
+
+  /** Passes a message on to the room. Nothing is kept: people who come in later don't see it. */
+  function chat(world: World, player: Player, text: string) {
+    const { connection, view } = player
+    const refuse = (reason: ChatRefusal) => send(connection.socket, { type: 'chat_refused', reason })
+    if (!connection.ticket.chat) return refuse('not_allowed')
+    if (!view.room) return refuse('no_room')
+
+    const at = now()
+    connection.chats = connection.chats.filter((sent) => sent > at - config.chatWindowMs)
+    if (connection.chats.length >= config.chatBurst) return refuse('too_fast')
+    connection.chats.push(at)
+    world.publishChat({ id: randomUUID(), from: view.id, name: view.name, room: view.room, text, at })
   }
 
   function move(world: World, player: Player, direction: Parameters<World['move']>[1], seq: number) {
