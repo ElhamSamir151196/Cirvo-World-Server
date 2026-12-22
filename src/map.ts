@@ -15,6 +15,8 @@ export interface MapRoom {
   name: string
   type: string
   is_private: boolean
+  /** The room's rules allow recording. Missing: no (older API). */
+  recording?: boolean
   area: RoomArea
 }
 
@@ -29,6 +31,8 @@ export interface WorkspaceWorld {
   spawn: { x: number; y: number }
   /** Guests who may be inside right now; others are disconnected. Missing: not checked (older API). */
   guests?: string[]
+  /** Show everyone a notice when a recording starts. */
+  recording_notice?: boolean
 }
 
 export interface Tile {

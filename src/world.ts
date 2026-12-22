@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
 import { Geometry, key, type Tile, type WorkspaceWorld } from './map.js'
 import { step, StepBudget, type Direction, type MoveResult } from './movement.js'
-import type { ChatMessage, PlayerStatus, PlayerView, ServerMessage } from './protocol.js'
+import type { ChatMessage, PlayerStatus, PlayerView, RecordRefusal, RoomRecording, ServerMessage } from './protocol.js'
 import { computeSpaces, type Space } from './spaces.js'
 import type { Ticket } from './ticket.js'
 
@@ -26,6 +26,8 @@ export interface Player {
   space: Space | null
   /** Guests: the players shown to them (their room only). Null: everyone. */
   sees: Set<string> | null
+  /** The recording they were last told about. */
+  recording: RoomRecording | null
 }
 
 /** A player whose conversation changed. */
@@ -45,6 +47,8 @@ export const newConnectionId = () => `world-${randomUUID()}`
 export class World {
   readonly players = new Map<string, Player>()
   geometry: Geometry
+  /** Rooms being recorded, by room id. */
+  private readonly recordings = new Map<string, RoomRecording>()
 
   constructor(model: WorkspaceWorld) {
     this.geometry = new Geometry(model)
@@ -76,6 +80,7 @@ export class World {
     const player: Player = {
       connection,
       space: null,
+      recording: null,
       sees: ticket.guest ? new Set([ticket.userId]) : null,
       view: {
         id: ticket.userId,
@@ -218,6 +223,37 @@ export class World {
     const frame = JSON.stringify({ type: 'chat', ...message })
     for (const { view, connection } of this.players.values()) {
       if (view.room === message.room && connection.ticket.chat) send(connection.socket, frame)
+    }
+  }
+
+  /** Starts recording the room the player is in; the reason when they can't. */
+  startRecording({ view, connection }: Player, now: number): RecordRefusal | null {
+    if (!connection.ticket.record) return 'not_allowed'
+    if (!view.room) return 'no_room'
+    if (!this.model.rooms.find((room) => room.id === view.room)?.recording) return 'not_allowed'
+    const current = this.recordings.get(view.room)
+    if (current && current.by !== view.id) return 'busy'
+    if (!current) this.recordings.set(view.room, { room: view.room, by: view.id, name: view.name, since: now, notice: this.model.recording_notice ?? true })
+    return null
+  }
+
+  stopRecording(playerId: string) {
+    for (const [room, recording] of this.recordings) if (recording.by === playerId) this.recordings.delete(room)
+  }
+
+  /**
+   * After anyone moved, arrived or left, or the rooms changed: a recording ends when whoever records it
+   * leaves the room or the room stops allowing it, and everyone hears about the recording of the room they are in.
+   */
+  syncRecordings() {
+    for (const [id, { by }] of this.recordings) {
+      if (this.players.get(by)?.view.room !== id || !this.model.rooms.find((room) => room.id === id)?.recording) this.recordings.delete(id)
+    }
+    for (const player of this.players.values()) {
+      const recording = (player.view.room && this.recordings.get(player.view.room)) || null
+      if (recording === player.recording) continue
+      player.recording = recording
+      send(player.connection.socket, { type: 'recording', recording })
     }
   }
 

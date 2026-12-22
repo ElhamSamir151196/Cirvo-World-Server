@@ -339,9 +339,11 @@ describe('guests', () => {
     expect(await guest.client.next('left')).toEqual({ type: 'left', id: 'user-nour' })
     expect(guest.client.messages.filter((message) => message.type === 'moved' && message.id === 'user-nour')).toEqual([])
 
-    // Guests never count for attendance.
+    // The API hears that the guest is here (it keeps no attendance for guests).
     await eventually(() => expect(api.events.some((item) => item.user_id === 'user-nour')).toBe(true))
-    expect(api.events.some((item) => item.user_id === 'guest-nadia')).toBe(false)
+    expect(api.events.filter((item) => item.user_id === 'guest-nadia').map((item) => item.type)).toContain('joined')
+    guest.client.close()
+    await eventually(() => expect(api.events.some((item) => item.user_id === 'guest-nadia' && item.type === 'left')).toBe(true))
   })
 
   it('delivers room messages only to the people in the room', async () => {
@@ -394,6 +396,82 @@ describe('guests', () => {
     const second = await enter({ ...visitor, sub: 'guest-sami' })
     second.client.send({ type: 'chat', text: '   ' })
     expect(await second.client.whenClosed()).toMatchObject({ code: 4000 })
+  })
+
+  it('tells everyone in the room about a recording, and ends it when the host walks out', async () => {
+    const guest = await enter(visitor)
+    const nour = await enter({ rooms: [STUDIO, BOARD], record: true })
+    const omar = await enter({ sub: 'user-omar', name: 'Omar Haddad', rooms: [STUDIO, BOARD], record: true })
+
+    nour.client.send({ type: 'record', on: true })
+    expect(await nour.client.next('record_refused')).toEqual({ type: 'record_refused', reason: 'no_room' })
+
+    const right = nour.welcome.players.find((player) => player.id === 'user-nour')!.x < 5 ? ['right'] : []
+    await walk(nour.client, [...right, 'up'])
+    nour.client.send({ type: 'record', on: true })
+    const { recording } = await nour.client.next('recording')
+    expect(recording).toMatchObject({ room: BOARD, by: 'user-nour', name: 'Nour Khalil', notice: true })
+    expect(await guest.client.next('recording')).toEqual({ type: 'recording', recording })
+
+    // Someone who comes in later is told too; guests can't record.
+    const late = await enter({ ...visitor, sub: 'guest-sami', name: 'Sami', record: true })
+    expect(await late.client.next('recording')).toEqual({ type: 'recording', recording })
+    late.client.send({ type: 'record', on: true })
+    expect(await late.client.next('record_refused')).toMatchObject({ reason: 'not_allowed' })
+
+    nour.client.send({ type: 'record', on: false })
+    expect(await guest.client.next('recording')).toEqual({ type: 'recording', recording: null })
+    await nour.client.next('recording', (message) => message.recording === null)
+
+    nour.client.send({ type: 'record', on: true })
+    await guest.client.next('recording', (message) => message.recording !== null)
+    await walk(nour.client, ['down'])
+    expect(await guest.client.next('recording')).toEqual({ type: 'recording', recording: null })
+    expect(await nour.client.next('recording', (message) => message.recording === null)).toBeTruthy()
+
+    // The hallway heard nothing.
+    omar.client.send({ type: 'ping' })
+    await omar.client.next('pong')
+    expect(omar.client.messages.filter((item) => item.type === 'recording')).toEqual([])
+  })
+
+  it('records only for people who may, in rooms that allow it, one at a time; and stops when the host disconnects', async () => {
+    const inBoard = { rooms: [BOARD] }
+    const model = worldModel({ spawn: { x: 6, y: 1 }, recording_notice: false })
+    await server.close()
+    await start()
+    api.worlds.set(WORKSPACE, model)
+    const host = await enter({ ...inBoard, record: true })
+    const second = await enter({ ...inBoard, sub: 'user-omar', name: 'Omar Haddad', record: true })
+    const student = await enter({ ...inBoard, sub: 'user-laila', name: 'Laila' })
+
+    student.client.send({ type: 'record', on: true })
+    expect(await student.client.next('record_refused')).toMatchObject({ reason: 'not_allowed' })
+    host.client.send({ type: 'record', on: true })
+    expect((await second.client.next('recording')).recording).toMatchObject({ by: 'user-nour', notice: false })
+    second.client.send({ type: 'record', on: true })
+    expect(await second.client.next('record_refused')).toMatchObject({ reason: 'busy' })
+    // Someone else's "stop" doesn't end it.
+    second.client.send({ type: 'record', on: false })
+    second.client.send({ type: 'ping' })
+    await second.client.next('pong')
+    expect(second.client.messages.filter((item) => item.type === 'recording')).toEqual([])
+
+    host.client.close()
+    expect(await second.client.next('recording')).toEqual({ type: 'recording', recording: null })
+  })
+
+  it('stops a recording when the room no longer allows it', async () => {
+    await server.close()
+    await start({ refreshIntervalMs: 60 })
+    api.worlds.set(WORKSPACE, worldModel({ spawn: { x: 6, y: 1 } }))
+    const { client } = await enter({ rooms: [BOARD], record: true })
+    client.send({ type: 'record', on: true })
+    await client.next('recording')
+
+    const model = worldModel({ version: 'v2' })
+    api.worlds.set(WORKSPACE, { ...model, rooms: model.rooms.map((room) => ({ ...room, recording: false })) })
+    expect(await client.next('recording')).toEqual({ type: 'recording', recording: null })
   })
 
   it('ends the visit when the API no longer lists the guest, when it expires, or when the room is gone', async () => {

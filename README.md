@@ -113,6 +113,7 @@ A ticket is used once: ask for a new one for every (re)connection.
 | `{"type":"ping"}` | Answered with `{"type":"pong"}` (optional; the server also uses WebSocket pings) |
 | `{"type":"leave"}` | Leave the office (the server closes with 1000) |
 | `{"type":"media_pass"}` | A fresh pass for your current conversation (answered with `media`) |
+| `{"type":"record","on":true}` | Start / stop recording the room you are in. The recording is made by your app; this makes sure everyone in the room is told |
 | `{"type":"chat","text":"Hello"}` | A message to the people in your room (1–500 characters after trimming; at most 8 in 10 seconds) |
 
 Walking speed: after a burst of 3 steps, one step per 100 ms. Send at most one step every ~120 ms while a
@@ -132,6 +133,8 @@ key is held. More than 40 frames per second closes the connection.
 | `{"type":"media","space":{"id","kind":"nearby"\|"room","room","pass"}\|null}` | To you only: the conversation you are in now (`null` = none). Trade `pass` (valid 60 s) at `POST /api/v1/media/token` and connect to LiveKit; on `null` disconnect |
 | `{"type":"spaces","players":{"<user id>":"<space id>"\|null}}` | Conversations changed (only the players that changed), so apps can show who talks with whom |
 | `{"type":"chat","id","from","name","room","text","at"}` | A message in the room you are in (your own too); `at` is the server time in ms. Live only: nothing is stored, and people who come in later don't get it |
+| `{"type":"recording","recording":{"room","by","name","since","notice"}}` | The room you are in is being recorded, by whom and since when (`null`: no longer). Also sent when you walk in or out. `notice`: the organization wants everyone to get a visible notice. It ends by itself when the person recording leaves the room or disconnects |
+| `{"type":"record_refused","reason"}` | You can't record: `no_room` (you are in the hallway), `not_allowed` (your role or the room's rules) or `busy` (someone else is recording) |
 | `{"type":"chat_refused","reason"}` | Your message wasn't sent: `no_room` (you are in the hallway), `not_allowed` (the guest link doesn't allow chat) or `too_fast` |
 | `{"type":"error","code"}` | Sent just before a close with a 4xxx code (below) |
 

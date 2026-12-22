@@ -30,7 +30,7 @@ export function worldModel(overrides: Partial<WorkspaceWorld> = {}): WorkspaceWo
     collision: ['##########', '#...#....#', '#...#....#', '#.......##', '##########'],
     rooms: [
       { id: STUDIO, slug: 'studio-a', name: 'Studio A', type: 'open', is_private: false, area: { x: 1, y: 1, width: 3, height: 2 } },
-      { id: BOARD, slug: 'board-room', name: 'Board room', type: 'meeting', is_private: true, area: { x: 5, y: 1, width: 3, height: 2 } },
+      { id: BOARD, slug: 'board-room', name: 'Board room', type: 'meeting', is_private: true, recording: true, area: { x: 5, y: 1, width: 3, height: 2 } },
     ],
     spawn: { x: 4, y: 3 },
     ...overrides,
@@ -78,6 +78,7 @@ export interface TicketClaims {
   jti?: string
   guest?: boolean
   chat?: boolean
+  record?: boolean
   until?: number
   expiresIn?: number
   secret?: string
@@ -95,6 +96,7 @@ export function ticket(claims: TicketClaims = {}, now = Date.now()) {
     org: claims.org ?? ORG,
     ws: claims.ws ?? WORKSPACE,
     rooms: claims.rooms ?? [STUDIO],
+    ...(claims.record && { record: true }),
     ...(claims.guest && { guest: true, until: claims.until ?? iat + 3600, chat: claims.chat ?? true }),
   })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })

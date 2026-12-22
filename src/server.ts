@@ -65,9 +65,9 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     verifyClient: ({ origin }: { origin?: string }) => !origin || config.allowedOrigins.length === 0 || config.allowedOrigins.includes(origin),
   })
 
-  // Attendance is for members only.
+  // Attendance is for members only; of guests the API just keeps whether they are here (idle doesn't matter).
   const report = (connection: Connection, type: PresenceType) => {
-    if (connection.ticket.guest) return
+    if (connection.ticket.guest && type.startsWith('idle')) return
     reporter.push({
       event_id: randomUUID(),
       user_id: connection.ticket.userId,
@@ -140,6 +140,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
           if (connection.ticket.guest && connection.since < askedAt && !guests.includes(connection.ticket.userId)) evict(connection)
         }
       }
+      loaded.world.model.recording_notice = model.recording_notice
       if (model.version === loaded.world.version) return
 
       for (const player of loaded.world.update(model)) {
@@ -148,6 +149,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       for (const { connection } of loaded.world.homeless()) evict(connection)
       loaded.world.refreshGuestViews()
       loaded.world.broadcast({ type: 'world_updated', version: model.version })
+      loaded.world.syncRecordings()
       spaces(loaded.world)
     } catch (error) {
       log(`workspace ${workspaceId} not refreshed: ${(error as Error).message}`)
@@ -236,6 +238,8 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     if (previous) {
       close(previous.connection.socket, CloseCode.Replaced, 'replaced')
       if (previous.space) leftSpace(previous.connection, previous.space.id)
+      // The new tab isn't the one that was recording.
+      world.stopRecording(ticket.userId)
     }
 
     const connection: Connection = {
@@ -254,6 +258,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     send(state.socket, { type: 'welcome', you: ticket.userId, version: world.version, players: world.viewsFor(player) })
     world.publish(player, { type: 'joined', player: { ...player.view } }, ticket.userId)
     report(connection, 'joined')
+    world.syncRecordings()
     spaces(world)
   }
 
@@ -295,6 +300,8 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         return spaces(loaded.world)
       case 'chat':
         return chat(loaded.world, player, message.text)
+      case 'record':
+        return record(loaded.world, player, message.on)
       case 'media_pass':
         return void sendMedia(player)
       case 'idle':
@@ -325,6 +332,14 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     world.publishChat({ id: randomUUID(), from: view.id, name: view.name, room: view.room, text, at })
   }
 
+  /** The recording itself is made by the host's browser; this decides who may, and makes sure the room knows. */
+  function record(world: World, player: Player, on: boolean) {
+    const refused = on ? world.startRecording(player, now()) : null
+    if (refused) return send(player.connection.socket, { type: 'record_refused', reason: refused })
+    if (!on) world.stopRecording(player.view.id)
+    world.syncRecordings()
+  }
+
   function move(world: World, player: Player, direction: Parameters<World['move']>[1], seq: number) {
     const result = world.move(player, direction, now())
     const { id, x, y, dir, room } = player.view
@@ -332,6 +347,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
 
     send(player.connection.socket, { type: 'moved', id, x, y, dir, room, seq })
     world.publish(player, { type: 'moved', id, x, y, dir, room }, id)
+    world.syncRecordings()
     spaces(world)
   }
 
@@ -342,6 +358,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     if (loaded?.world.remove(connection)) {
       loaded.world.publishLeft(connection.ticket.userId)
       if (player?.space) leftSpace(connection, player.space.id)
+      loaded.world.syncRecordings()
       spaces(loaded.world)
     }
     report(connection, 'left')

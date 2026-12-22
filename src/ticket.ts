@@ -13,6 +13,8 @@ export interface Ticket {
   guest: boolean
   /** May write and read room messages: members always, guests when their link allows it. */
   chat: boolean
+  /** May record rooms that allow it. */
+  record: boolean
   /** When the visit ends (guests), in ms. */
   until: number | null
   expiresAt: number
@@ -65,6 +67,7 @@ export class TicketVerifier {
         rooms: new Set(rooms as string[]),
         guest,
         chat: !guest || payload.chat === true,
+        record: !guest && payload.record === true,
         until,
         expiresAt,
       }

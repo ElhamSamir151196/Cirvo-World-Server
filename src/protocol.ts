@@ -16,6 +16,8 @@ export type ClientMessage =
   | { type: 'media_pass' }
   /** A message to everyone in the room you are in. */
   | { type: 'chat'; text: string }
+  /** Start / stop recording the room you are in; everyone in it is told. */
+  | { type: 'record'; on: boolean }
 
 export type PlayerStatus = 'available' | 'busy'
 
@@ -57,6 +59,20 @@ export type ChatRefusal = 'no_room' | 'not_allowed' | 'too_fast'
 
 export const MAX_CHAT_LENGTH = 500
 
+/** A room being recorded, as told to the people in it. */
+export interface RoomRecording {
+  room: string
+  by: string
+  name: string
+  /** Server time (ms). */
+  since: number
+  /** The organization wants a notice shown to everyone, not only the recording mark. */
+  notice: boolean
+}
+
+/** `no_room`: you are in the hallway. `not_allowed`: your role or the room doesn't allow it. `busy`: someone else records it. */
+export type RecordRefusal = 'no_room' | 'not_allowed' | 'busy'
+
 export type ServerMessage =
   | { type: 'welcome'; you: string; version: string; players: PlayerView[] }
   | { type: 'joined'; player: PlayerView }
@@ -70,6 +86,9 @@ export type ServerMessage =
   | { type: 'spaces'; players: Record<string, string | null> }
   | ({ type: 'chat' } & ChatMessage)
   | { type: 'chat_refused'; reason: ChatRefusal }
+  /** The recording of the room you are in now (null = none): sent when it changes and when you walk in or out. */
+  | { type: 'recording'; recording: RoomRecording | null }
+  | { type: 'record_refused'; reason: RecordRefusal }
   | { type: 'pong' }
   | { type: 'error'; code: ErrorCode }
 
@@ -124,6 +143,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
       const text = typeof message.text === 'string' ? message.text.trim() : ''
       return text.length > 0 && text.length <= MAX_CHAT_LENGTH ? { type: 'chat', text } : null
     }
+    case 'record':
+      return typeof message.on === 'boolean' ? { type: 'record', on: message.on } : null
     default:
       return null
   }
