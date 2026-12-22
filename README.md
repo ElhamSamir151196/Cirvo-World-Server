@@ -115,6 +115,8 @@ A ticket is used once: ask for a new one for every (re)connection.
 | `{"type":"media_pass"}` | A fresh pass for your current conversation (answered with `media`) |
 | `{"type":"record","on":true}` | Start / stop recording the room you are in. The recording is made by your app; this makes sure everyone in the room is told |
 | `{"type":"chat","text":"Hello"}` | A message to the people in your room (1–500 characters after trimming; at most 8 in 10 seconds) |
+| `{"type":"react","emoji":"👍"}` | A short reaction: `👍` `❤️` `👏` `😂` `🎉` `😮`. More than 10 in 10 seconds are ignored |
+| `{"type":"hand","up":true\|false}` | Raise / lower your hand |
 
 Walking speed: after a burst of 3 steps, one step per 100 ms. Send at most one step every ~120 ms while a
 key is held. More than 40 frames per second closes the connection.
@@ -136,9 +138,11 @@ key is held. More than 40 frames per second closes the connection.
 | `{"type":"recording","recording":{"room","by","name","since","notice"}}` | The room you are in is being recorded, by whom and since when (`null`: no longer). Also sent when you walk in or out. `notice`: the organization wants everyone to get a visible notice. It ends by itself when the person recording leaves the room or disconnects |
 | `{"type":"record_refused","reason"}` | You can't record: `no_room` (you are in the hallway), `not_allowed` (your role or the room's rules) or `busy` (someone else is recording) |
 | `{"type":"chat_refused","reason"}` | Your message wasn't sent: `no_room` (you are in the hallway), `not_allowed` (the guest link doesn't allow chat) or `too_fast` |
+| `{"type":"reaction","id","emoji"}` | Someone you see reacted (you too): show it next to them for a few seconds |
+| `{"type":"hand","id","hand"}` | Someone raised (server time in ms: the smallest was first) or lowered (`null`) their hand. It goes down by itself when they walk into or out of a room |
 | `{"type":"error","code"}` | Sent just before a close with a 4xxx code (below) |
 
-`Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|"guest"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false, "space": "<space id>"|null }`
+`Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|"guest"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false, "space": "<space id>"|null, "hand": <ms>|null }`
 
 ### Guests
 

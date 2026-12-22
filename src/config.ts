@@ -20,6 +20,9 @@ export interface Config {
   /** Room messages one person may send within `chatWindowMs`. */
   chatBurst: number
   chatWindowMs: number
+  /** Emoji reactions one person may send within `reactionWindowMs`; more are ignored. */
+  reactionBurst: number
+  reactionWindowMs: number
   presenceFlushMs: number
   /** Floor for the organization's heartbeat interval (the API allows 10 seconds and more). */
   minHeartbeatMs: number
@@ -57,6 +60,8 @@ export const defaults = {
   maxMessagesPerSecond: 40,
   chatBurst: 8,
   chatWindowMs: 10_000,
+  reactionBurst: 10,
+  reactionWindowMs: 10_000,
   presenceFlushMs: 2_000,
   minHeartbeatMs: 10_000,
   proximityRadius: 3,

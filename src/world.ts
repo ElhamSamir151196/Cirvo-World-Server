@@ -16,6 +16,8 @@ export interface Connection {
   budget: StepBudget
   /** When their latest room messages were sent (ms), to limit flooding. */
   chats: number[]
+  /** The same for their emoji reactions. */
+  reactions: number[]
   /** When they came in (ms). */
   since: number
 }
@@ -28,6 +30,8 @@ export interface Player {
   sees: Set<string> | null
   /** The recording they were last told about. */
   recording: RoomRecording | null
+  /** Where they raised their hand (room id; null = the hallway). */
+  handRoom: string | null
 }
 
 /** A player whose conversation changed. */
@@ -81,6 +85,7 @@ export class World {
       connection,
       space: null,
       recording: null,
+      handRoom: null,
       sees: ticket.guest ? new Set([ticket.userId]) : null,
       view: {
         id: ticket.userId,
@@ -93,6 +98,7 @@ export class World {
         status: 'available',
         idle: false,
         space: null,
+        hand: null,
       },
     }
     this.players.set(ticket.userId, player)
@@ -122,6 +128,21 @@ export class World {
 
   setStatus(player: Player, status: PlayerStatus) {
     player.view.status = status
+  }
+
+  /** Raises or lowers a hand; everyone who sees them is told. */
+  setHand(player: Player, up: boolean, now: number) {
+    if (up === (player.view.hand !== null)) return
+    player.view.hand = up ? now : null
+    player.handRoom = player.view.room
+    this.publish(player, { type: 'hand', id: player.view.id, hand: player.view.hand })
+  }
+
+  /** A raised hand is meant for the room it was raised in: it goes down when they walk in or out. */
+  syncHands() {
+    for (const player of this.players.values()) {
+      if (player.view.hand !== null && player.view.room !== player.handRoom) this.setHand(player, false, 0)
+    }
   }
 
   /**

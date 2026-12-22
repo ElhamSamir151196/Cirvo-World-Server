@@ -5,7 +5,7 @@ import { WebSocketServer, type RawData, type WebSocket } from 'ws'
 import { MediaLeftReporter, PresenceReporter, type PresenceType, type WorldApi } from './api.js'
 import type { Config } from './config.js'
 import { StepBudget } from './movement.js'
-import { CloseCode, parseClientMessage, type ChatRefusal, type ClientMessage, type ErrorCode } from './protocol.js'
+import { CloseCode, parseClientMessage, type ChatRefusal, type Reaction, type ClientMessage, type ErrorCode } from './protocol.js'
 import { PassSigner } from './passes.js'
 import { TicketVerifier, type Ticket } from './ticket.js'
 import { newConnectionId, send, World, type Connection, type Player } from './world.js'
@@ -149,6 +149,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       for (const { connection } of loaded.world.homeless()) evict(connection)
       loaded.world.refreshGuestViews()
       loaded.world.broadcast({ type: 'world_updated', version: model.version })
+      loaded.world.syncHands()
       loaded.world.syncRecordings()
       spaces(loaded.world)
     } catch (error) {
@@ -249,6 +250,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       alive: true,
       budget: new StepBudget(config.stepIntervalMs, config.stepBurst, now()),
       chats: [],
+      reactions: [],
       since: now(),
     }
     const player = world.add(connection)
@@ -302,6 +304,10 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         return chat(loaded.world, player, message.text)
       case 'record':
         return record(loaded.world, player, message.on)
+      case 'react':
+        return react(loaded.world, player, message.emoji)
+      case 'hand':
+        return loaded.world.setHand(player, message.up, now())
       case 'media_pass':
         return void sendMedia(player)
       case 'idle':
@@ -332,6 +338,16 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     world.publishChat({ id: randomUUID(), from: view.id, name: view.name, room: view.room, text, at })
   }
 
+  /** Shows an emoji next to someone, to everyone who sees them. Nobody needs an answer when there are too many. */
+  function react(world: World, player: Player, emoji: Reaction) {
+    const { connection, view } = player
+    const at = now()
+    connection.reactions = connection.reactions.filter((sent) => sent > at - config.reactionWindowMs)
+    if (connection.reactions.length >= config.reactionBurst) return
+    connection.reactions.push(at)
+    world.publish(player, { type: 'reaction', id: view.id, emoji })
+  }
+
   /** The recording itself is made by the host's browser; this decides who may, and makes sure the room knows. */
   function record(world: World, player: Player, on: boolean) {
     const refused = on ? world.startRecording(player, now()) : null
@@ -347,6 +363,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
 
     send(player.connection.socket, { type: 'moved', id, x, y, dir, room, seq })
     world.publish(player, { type: 'moved', id, x, y, dir, room }, id)
+    world.syncHands()
     world.syncRecordings()
     spaces(world)
   }

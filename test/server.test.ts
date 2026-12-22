@@ -97,7 +97,7 @@ describe('world server', () => {
   it('welcomes members, shows them to each other and reports presence', async () => {
     const nour = await enter()
     expect(nour.welcome).toMatchObject({ you: 'user-nour', version: 'v1' })
-    expect(nour.welcome.players).toEqual([{ id: 'user-nour', name: 'Nour Khalil', role: 'student', x: 4, y: 3, dir: 'down', room: null, status: 'available', idle: false, space: null }])
+    expect(nour.welcome.players).toEqual([{ id: 'user-nour', name: 'Nour Khalil', role: 'student', x: 4, y: 3, dir: 'down', room: null, status: 'available', idle: false, space: null, hand: null }])
 
     const omar = await enter({ sub: 'user-omar', name: 'Omar Haddad', role: 'mentor' })
     // Arrivals don't stand on top of each other.
@@ -396,6 +396,50 @@ describe('guests', () => {
     const second = await enter({ ...visitor, sub: 'guest-sami' })
     second.client.send({ type: 'chat', text: '   ' })
     expect(await second.client.whenClosed()).toMatchObject({ code: 4000 })
+  })
+
+  it('shows reactions and raised hands to everyone who sees the person', async () => {
+    const guest = await enter(visitor)
+    const nour = await enter({ rooms: [STUDIO, BOARD] })
+    const omar = await enter({ sub: 'user-omar', name: 'Omar Haddad' })
+
+    // From the hallway: other members see it, the guest in the room doesn't.
+    nour.client.send({ type: 'react', emoji: '👏' })
+    expect(await omar.client.next('reaction')).toEqual({ type: 'reaction', id: 'user-nour', emoji: '👏' })
+    expect(await nour.client.next('reaction')).toMatchObject({ id: 'user-nour' })
+    guest.client.send({ type: 'ping' })
+    await guest.client.next('pong')
+    expect(guest.client.messages.filter((item) => item.type === 'reaction')).toEqual([])
+
+    const right = nour.welcome.players.find((player) => player.id === 'user-nour')!.x < 5 ? ['right'] : []
+    await walk(nour.client, [...right, 'up'])
+    await guest.client.next('joined')
+    guest.client.send({ type: 'hand', up: true })
+    const { hand } = await nour.client.next('hand')
+    expect(hand).toBeGreaterThan(0)
+    // Someone who arrives later sees it as well.
+    const late = await enter({ ...visitor, sub: 'guest-sami', name: 'Sami' })
+    expect(late.welcome.players.find((player) => player.id === 'guest-nadia')).toMatchObject({ hand })
+    guest.client.send({ type: 'hand', up: false })
+    expect(await nour.client.next('hand')).toEqual({ type: 'hand', id: 'guest-nadia', hand: null })
+
+    // Walking out of the room lowers it.
+    nour.client.send({ type: 'hand', up: true })
+    await nour.client.next('hand', (message) => message.id === 'user-nour' && message.hand !== null)
+    await walk(nour.client, ['down'])
+    expect(await nour.client.next('hand')).toEqual({ type: 'hand', id: 'user-nour', hand: null })
+  })
+
+  it('ignores reactions that come too fast and refuses anything that is not one of them', async () => {
+    const { client } = await enter(visitor)
+    for (let i = 0; i < 14; i++) client.send({ type: 'react', emoji: '🎉' })
+    client.send({ type: 'ping' })
+    await client.next('pong')
+    // `next` may take messages out of the list: count what is left without asking for any.
+    expect(client.messages.filter((item) => item.type === 'reaction')).toHaveLength(10)
+
+    client.send({ type: 'react', emoji: 'not an emoji' })
+    expect(await client.whenClosed()).toMatchObject({ code: 4000 })
   })
 
   it('tells everyone in the room about a recording, and ends it when the host walks out', async () => {

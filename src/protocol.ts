@@ -18,6 +18,13 @@ export type ClientMessage =
   | { type: 'chat'; text: string }
   /** Start / stop recording the room you are in; everyone in it is told. */
   | { type: 'record'; on: boolean }
+  /** A short emoji reaction, shown next to you for a moment. */
+  | { type: 'react'; emoji: Reaction }
+  /** Raise / lower your hand. */
+  | { type: 'hand'; up: boolean }
+
+export const REACTIONS = ['👍', '❤️', '👏', '😂', '🎉', '😮'] as const
+export type Reaction = (typeof REACTIONS)[number]
 
 export type PlayerStatus = 'available' | 'busy'
 
@@ -33,6 +40,8 @@ export interface PlayerView {
   idle: boolean
   /** The conversation this player is in (see spaces.ts), so apps can show who talks with whom. */
   space: string | null
+  /** When they raised their hand (server time in ms), so apps can show who was first; null = it isn't raised. */
+  hand: number | null
 }
 
 /** Sent to you only: the conversation you are in now, with a pass for the media token. */
@@ -89,6 +98,9 @@ export type ServerMessage =
   /** The recording of the room you are in now (null = none): sent when it changes and when you walk in or out. */
   | { type: 'recording'; recording: RoomRecording | null }
   | { type: 'record_refused'; reason: RecordRefusal }
+  | { type: 'reaction'; id: string; emoji: Reaction }
+  /** Someone raised or lowered their hand (yours too). */
+  | { type: 'hand'; id: string; hand: number | null }
   | { type: 'pong' }
   | { type: 'error'; code: ErrorCode }
 
@@ -110,6 +122,7 @@ export type ErrorCode = 'bad_message' | 'unauthorized' | 'replaced' | 'world_una
 
 const DIRECTIONS = new Set(['up', 'down', 'left', 'right'])
 const STATUSES = new Set(['available', 'busy'])
+const EMOJIS = new Set<unknown>(REACTIONS)
 
 /** Parses and validates one client frame; null when it isn't a valid message. */
 export function parseClientMessage(raw: string): ClientMessage | null {
@@ -145,6 +158,10 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     }
     case 'record':
       return typeof message.on === 'boolean' ? { type: 'record', on: message.on } : null
+    case 'react':
+      return EMOJIS.has(message.emoji) ? { type: 'react', emoji: message.emoji as Reaction } : null
+    case 'hand':
+      return typeof message.up === 'boolean' ? { type: 'hand', up: message.up } : null
     default:
       return null
   }
