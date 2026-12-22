@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { WebSocket } from 'ws'
-import { Geometry, key, type WorkspaceWorld } from './map.js'
+import { Geometry, key, type Tile, type WorkspaceWorld } from './map.js'
 import { step, StepBudget, type Direction, type MoveResult } from './movement.js'
 import type { PlayerStatus, PlayerView, ServerMessage } from './protocol.js'
 import { computeSpaces, type Space } from './spaces.js'
@@ -14,12 +14,16 @@ export interface Connection {
   ticket: Ticket
   alive: boolean
   budget: StepBudget
+  /** When they came in (ms). */
+  since: number
 }
 
 export interface Player {
   view: PlayerView
   connection: Connection
   space: Space | null
+  /** Guests: the players shown to them (their room only). Null: everyone. */
+  sees: Set<string> | null
 }
 
 /** A player whose conversation changed. */
@@ -33,7 +37,8 @@ export const newConnectionId = () => `world-${randomUUID()}`
 
 /**
  * The live state of one workspace: who is connected and where they stand. Everyone in the workspace
- * receives every change, so all clients show the same positions (SRS FR-VO-02).
+ * receives every change, so all clients show the same positions (SRS FR-VO-02). Guests are the exception:
+ * they only hear about people in their own room.
  */
 export class World {
   readonly players = new Map<string, Player>()
@@ -51,13 +56,25 @@ export class World {
     return this.model.version
   }
 
-  /** Places a member next to the spawn point (on a free tile when there is one). */
-  add(connection: Connection): Player {
+  /** Where someone arrives: members next to the spawn point, guests in the middle of their room (null = it isn't on the map). */
+  arrival(ticket: Ticket): Tile | null {
+    if (!ticket.guest) return this.geometry.nearestFree(this.model.spawn, ticket.rooms, this.occupied()) ?? this.model.spawn
+
+    const area = this.model.rooms.find((room) => ticket.rooms.has(room.id))?.area
+    if (!area) return null
+    const middle = { x: area.x + Math.floor(area.width / 2), y: area.y + Math.floor(area.height / 2) }
+    return this.geometry.nearestFree(middle, ticket.rooms, this.occupied(), false)
+  }
+
+  /** Places someone on the map; null when a guest's room isn't on it. */
+  add(connection: Connection): Player | null {
     const { ticket } = connection
-    const tile = this.geometry.nearestFree(this.model.spawn, ticket.rooms, this.occupied()) ?? this.model.spawn
+    const tile = this.arrival(ticket)
+    if (!tile) return null
     const player: Player = {
       connection,
       space: null,
+      sees: ticket.guest ? new Set([ticket.userId]) : null,
       view: {
         id: ticket.userId,
         name: ticket.name,
@@ -86,7 +103,7 @@ export class World {
   move(player: Player, direction: Direction, now: number): MoveResult {
     if (!player.connection.budget.take(now)) return { ok: false, reason: 'too_fast' }
 
-    const result = step(this.geometry, player.view, direction, player.connection.ticket.rooms)
+    const result = step(this.geometry, player.view, direction, player.connection.ticket.rooms, !player.connection.ticket.guest)
     if (result.ok) {
       player.view.x = result.x
       player.view.y = result.y
@@ -109,8 +126,10 @@ export class World {
     const moved: Player[] = []
     for (const player of this.players.values()) {
       const { x, y } = player.view
-      if (!this.geometry.canStand(x, y, player.connection.ticket.rooms)) {
-        const tile = this.geometry.nearestFree({ x, y }, player.connection.ticket.rooms, this.occupied()) ?? model.spawn
+      const { rooms, guest } = player.connection.ticket
+      if (!this.geometry.canStand(x, y, rooms, !guest)) {
+        // A guest without a room left stays put: the server disconnects them (see `homeless`).
+        const tile = this.geometry.nearestFree({ x, y }, rooms, this.occupied(), !guest) ?? (guest ? { x, y } : model.spawn)
         player.view.x = tile.x
         player.view.y = tile.y
         moved.push(player)
@@ -141,15 +160,82 @@ export class World {
     return changes
   }
 
-  views(): PlayerView[] {
-    return [...this.players.values()].map((player) => ({ ...player.view }))
+  /** Guests who may no longer stand anywhere (their room was removed from the map). */
+  homeless(): Player[] {
+    return [...this.players.values()].filter(({ view, connection: { ticket } }) => ticket.guest && !this.geometry.canStand(view.x, view.y, ticket.rooms, false))
   }
 
-  broadcast(message: ServerMessage, exceptUserId?: string) {
+  /** Everyone this player sees when they arrive. */
+  viewsFor(viewer: Player): PlayerView[] {
+    const visible = [...this.players.values()].filter((player) => !viewer.sees || this.sameRoom(viewer, player))
+    if (viewer.sees) viewer.sees = new Set(visible.map((player) => player.view.id))
+    return visible.map((player) => ({ ...player.view }))
+  }
+
+  /** To everyone, whatever they see. */
+  broadcast(message: ServerMessage) {
     const frame = JSON.stringify(message)
-    for (const [userId, player] of this.players) {
-      if (userId !== exceptUserId) send(player.connection.socket, frame)
+    for (const player of this.players.values()) send(player.connection.socket, frame)
+  }
+
+  /**
+   * News about one player. Guests get it while that player is in their room; when the player walks in or
+   * out, guests see them arrive (`joined`) or go (`left`) instead.
+   */
+  publish(about: Player, message: ServerMessage, exceptUserId?: string) {
+    const frame = JSON.stringify(message)
+    for (const [userId, viewer] of this.players) {
+      if (userId === exceptUserId) continue
+      if (this.reveal(viewer, about)) send(viewer.connection.socket, frame)
     }
+  }
+
+  /** Someone left the office. */
+  publishLeft(id: string) {
+    for (const viewer of this.players.values()) {
+      if (!viewer.sees || viewer.sees.delete(id)) send(viewer.connection.socket, { type: 'left', id })
+    }
+  }
+
+  /** Who talks with whom: guests only learn about the people they see. */
+  publishSpaces(changes: SpaceChange[]) {
+    const all = changes.map(({ player, to }) => [player.view.id, to?.id ?? null] as const)
+    const frame = JSON.stringify({ type: 'spaces', players: Object.fromEntries(all) })
+    for (const viewer of this.players.values()) {
+      if (!viewer.sees) {
+        send(viewer.connection.socket, frame)
+        continue
+      }
+      const seen = all.filter(([id]) => viewer.sees!.has(id))
+      if (seen.length > 0) send(viewer.connection.socket, { type: 'spaces', players: Object.fromEntries(seen) })
+    }
+  }
+
+  /** After the rooms changed: brings what guests see up to date. */
+  refreshGuestViews() {
+    for (const viewer of this.players.values()) {
+      if (viewer.sees) for (const player of this.players.values()) this.reveal(viewer, player)
+    }
+  }
+
+  /** Does the viewer already see this player (and still may)? Sends `joined` / `left` when that changes. */
+  private reveal(viewer: Player, about: Player): boolean {
+    if (!viewer.sees) return true
+    const { id } = about.view
+    const now = this.sameRoom(viewer, about)
+    const before = viewer.sees.has(id)
+    if (now && !before) {
+      viewer.sees.add(id)
+      send(viewer.connection.socket, { type: 'joined', player: { ...about.view } })
+    } else if (!now && before) {
+      viewer.sees.delete(id)
+      send(viewer.connection.socket, { type: 'left', id })
+    }
+    return now && before
+  }
+
+  private sameRoom(viewer: Player, other: Player): boolean {
+    return viewer === other || (viewer.view.room !== null && viewer.view.room === other.view.room)
   }
 
   private occupied(): Set<string> {

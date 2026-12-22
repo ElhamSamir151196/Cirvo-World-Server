@@ -311,3 +311,71 @@ describe('presence reporter', () => {
     expect(fake.events[0]).toMatchObject({ type: 'joined' })
   })
 })
+
+describe('guests', () => {
+  const visitor = { sub: 'guest-nadia', name: 'Nadia Visitor', role: 'guest', guest: true, rooms: [BOARD] }
+
+  it('keeps a guest inside their room and shows them only the people in it', async () => {
+    const nour = await enter({ rooms: [STUDIO, BOARD] })
+    const guest = await enter(visitor)
+
+    // In their room from the start, unaware of the member in the hallway (who does see them).
+    expect(guest.welcome.players.map((player) => player.id)).toEqual(['guest-nadia'])
+    expect(guest.welcome.players[0]).toMatchObject({ room: BOARD, role: 'guest' })
+    expect((await nour.client.next('joined')).player).toMatchObject({ id: 'guest-nadia', room: BOARD })
+    expect((await guest.client.next('media')).space).toMatchObject({ id: `room-${BOARD}`, kind: 'room' })
+
+    // No way out: neither into the hallway nor off the map.
+    guest.client.send({ type: 'move', dir: 'down', seq: 1 })
+    guest.client.send({ type: 'move', dir: 'down', seq: 2 })
+    expect(await guest.client.next('rejected')).toMatchObject({ reason: 'restricted' })
+
+    // The member walks in and out: the guest sees them come and go.
+    const right = nour.welcome.players.find((player) => player.id === 'user-nour')!.x < 5 ? ['right'] : []
+    await walk(nour.client, [...right, 'up'])
+    expect((await guest.client.next('joined')).player).toMatchObject({ id: 'user-nour', room: BOARD })
+    expect(await guest.client.next('spaces', (message) => 'user-nour' in message.players)).toMatchObject({ players: { 'user-nour': `room-${BOARD}` } })
+    await walk(nour.client, ['down'], 10)
+    expect(await guest.client.next('left')).toEqual({ type: 'left', id: 'user-nour' })
+    expect(guest.client.messages.filter((message) => message.type === 'moved' && message.id === 'user-nour')).toEqual([])
+
+    // Guests never count for attendance.
+    await eventually(() => expect(api.events.some((item) => item.user_id === 'user-nour')).toBe(true))
+    expect(api.events.some((item) => item.user_id === 'guest-nadia')).toBe(false)
+  })
+
+  it('ends the visit when the API no longer lists the guest, when it expires, or when the room is gone', async () => {
+    await server.close()
+    await start({ refreshIntervalMs: 60, pingIntervalMs: 60 })
+
+    api.worlds.set(WORKSPACE, worldModel({ guests: ['guest-nadia'] }))
+    const revoked = await enter(visitor)
+    await sleep(150)
+    expect(revoked.client.closed).toBeNull()
+    api.worlds.set(WORKSPACE, worldModel({ guests: [] }))
+    expect(await revoked.client.whenClosed()).toEqual({ code: CloseCode.AccessEnded, reason: 'access_ended' })
+    await eventually(() => expect(api.mediaLeftEvents).toContainEqual({ user_id: 'guest-nadia', organization_id: ORG, workspace_id: WORKSPACE, space: `room-${BOARD}` }))
+
+    api.worlds.set(WORKSPACE, worldModel())
+    const expired = await enter({ ...visitor, until: Math.floor(Date.now() / 1000) + 1 })
+    expect((await expired.client.whenClosed()).code).toBe(CloseCode.AccessEnded)
+
+    const homeless = await enter(visitor)
+    const model = worldModel({ version: 'v2' })
+    api.worlds.set(WORKSPACE, { ...model, rooms: model.rooms.filter((room) => room.id !== BOARD) })
+    expect((await homeless.client.whenClosed()).code).toBe(CloseCode.AccessEnded)
+  })
+
+  it('looks for a brand-new room before turning a guest away', async () => {
+    await enter()
+    const model = worldModel({ version: 'v2' })
+    api.worlds.set(WORKSPACE, { ...model, rooms: model.rooms.map((room) => (room.id === BOARD ? { ...room, id: 'room-new' } : room)) })
+    const guest = await enter({ ...visitor, rooms: ['room-new'] })
+    expect(guest.welcome.players[0]).toMatchObject({ room: 'room-new' })
+
+    const lost = await Client.connect(server.port)
+    clients.push(lost)
+    lost.send({ type: 'auth', ticket: await ticket({ ...visitor, sub: 'guest-lost', rooms: ['room-nowhere'] }) })
+    expect((await lost.whenClosed()).code).toBe(CloseCode.WorldUnavailable)
+  })
+})

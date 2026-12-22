@@ -76,6 +76,8 @@ export interface TicketClaims {
   ws?: string
   rooms?: string[]
   jti?: string
+  guest?: boolean
+  until?: number
   expiresIn?: number
   secret?: string
   audience?: string
@@ -92,6 +94,7 @@ export function ticket(claims: TicketClaims = {}, now = Date.now()) {
     org: claims.org ?? ORG,
     ws: claims.ws ?? WORKSPACE,
     rooms: claims.rooms ?? [STUDIO],
+    ...(claims.guest && { guest: true, until: claims.until ?? iat + 3600 }),
   })
     .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
     .setIssuer(ISSUER)

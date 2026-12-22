@@ -16,8 +16,9 @@ export type MoveResult = { ok: true; x: number; y: number } | { ok: false; reaso
 /**
  * The only way to move: one tile in one direction. The server decides; a crafted client can't jump,
  * walk through walls, leave the map or step into a room its ticket doesn't allow (SRS 13.4).
+ * `hallway` false (guests) also keeps them from leaving their room.
  */
-export function step(geometry: Geometry, from: Tile, direction: Direction, allowedRooms: ReadonlySet<string>): MoveResult {
+export function step(geometry: Geometry, from: Tile, direction: Direction, allowedRooms: ReadonlySet<string>, hallway = true): MoveResult {
   const delta = DIRECTIONS[direction]
   const x = from.x + delta.x
   const y = from.y + delta.y
@@ -25,7 +26,7 @@ export function step(geometry: Geometry, from: Tile, direction: Direction, allow
   if (geometry.isBlocked(x, y)) return { ok: false, reason: 'blocked' }
 
   const room = geometry.roomAt(x, y)
-  if (room !== null && !allowedRooms.has(room.id)) return { ok: false, reason: 'restricted' }
+  if (room === null ? !hallway : !allowedRooms.has(room.id)) return { ok: false, reason: 'restricted' }
 
   return { ok: true, x, y }
 }

@@ -9,6 +9,10 @@ export interface Ticket {
   organizationId: string
   workspaceId: string
   rooms: Set<string>
+  /** A guest from a guest link: stays inside their one room and only sees the people in it. */
+  guest: boolean
+  /** When the visit ends (guests), in ms. */
+  until: number | null
   expiresAt: number
 }
 
@@ -40,6 +44,10 @@ export class TicketVerifier {
       const rooms = payload.rooms
       if (typeof payload.org !== 'string' || typeof payload.ws !== 'string' || !Array.isArray(rooms) || !rooms.every((room) => typeof room === 'string')) return null
 
+      const guest = payload.guest === true
+      const until = typeof payload.until === 'number' ? payload.until * 1000 : null
+      if (guest && (rooms.length !== 1 || until === null)) return null
+
       this.forgetExpired()
       if (this.used.has(payload.jti!)) return null
       const expiresAt = payload.exp! * 1000
@@ -53,6 +61,8 @@ export class TicketVerifier {
         organizationId: payload.org,
         workspaceId: payload.ws,
         rooms: new Set(rooms as string[]),
+        guest,
+        until,
         expiresAt,
       }
     } catch (error) {

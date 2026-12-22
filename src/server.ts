@@ -65,7 +65,9 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     verifyClient: ({ origin }: { origin?: string }) => !origin || config.allowedOrigins.length === 0 || config.allowedOrigins.includes(origin),
   })
 
-  const report = (connection: Connection, type: PresenceType) =>
+  // Attendance is for members only.
+  const report = (connection: Connection, type: PresenceType) => {
+    if (connection.ticket.guest) return
     reporter.push({
       event_id: randomUUID(),
       user_id: connection.ticket.userId,
@@ -73,6 +75,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       connection_id: connection.id,
       type,
     })
+  }
 
   const leftSpace = (connection: Connection, space: string) =>
     mediaLeft.push({
@@ -123,17 +126,27 @@ export async function startWorldServer({ config, api, log = console.log, now = D
   }
 
   async function refresh(workspaceId: string, loaded: LoadedWorld) {
+    const askedAt = now()
     try {
       const model = await api.workspace(workspaceId)
       if (!model) {
         for (const player of loaded.world.players.values()) close(player.connection.socket, CloseCode.WorldUnavailable, 'world_unavailable')
         return
       }
+      // Guests whose visit ended (revoked link, room closed to guests). Someone who came in after we asked isn't in the answer yet.
+      const { guests } = model
+      if (guests) {
+        for (const { connection } of loaded.world.players.values()) {
+          if (connection.ticket.guest && connection.since < askedAt && !guests.includes(connection.ticket.userId)) evict(connection)
+        }
+      }
       if (model.version === loaded.world.version) return
 
       for (const player of loaded.world.update(model)) {
-        loaded.world.broadcast({ type: 'moved', id: player.view.id, x: player.view.x, y: player.view.y, dir: player.view.dir, room: player.view.room })
+        loaded.world.publish(player, { type: 'moved', id: player.view.id, x: player.view.x, y: player.view.y, dir: player.view.dir, room: player.view.room })
       }
+      for (const { connection } of loaded.world.homeless()) evict(connection)
+      loaded.world.refreshGuestViews()
       loaded.world.broadcast({ type: 'world_updated', version: model.version })
       spaces(loaded.world)
     } catch (error) {
@@ -205,6 +218,15 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       clearTimeout(loaded.unloadTimer)
       loaded.unloadTimer = null
     }
+    // A guest's room may be newer than our copy of the map.
+    if (ticket.guest && !loaded.world.arrival(ticket)) {
+      await refresh(ticket.workspaceId, loaded)
+      if (state.socket.readyState !== state.socket.OPEN) return scheduleUnload(ticket.workspaceId, loaded)
+      if (!loaded.world.arrival(ticket)) {
+        scheduleUnload(ticket.workspaceId, loaded)
+        return close(state.socket, CloseCode.WorldUnavailable, 'world_unavailable')
+      }
+    }
     join(state, ticket, loaded.world)
   }
 
@@ -222,12 +244,14 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       ticket,
       alive: true,
       budget: new StepBudget(config.stepIntervalMs, config.stepBurst, now()),
+      since: now(),
     }
-    state.connection = connection
     const player = world.add(connection)
+    if (!player) return close(state.socket, CloseCode.WorldUnavailable, 'world_unavailable')
+    state.connection = connection
 
-    send(state.socket, { type: 'welcome', you: ticket.userId, version: world.version, players: world.views() })
-    world.broadcast({ type: 'joined', player: { ...player.view } }, ticket.userId)
+    send(state.socket, { type: 'welcome', you: ticket.userId, version: world.version, players: world.viewsFor(player) })
+    world.publish(player, { type: 'joined', player: { ...player.view } }, ticket.userId)
     report(connection, 'joined')
     spaces(world)
   }
@@ -239,7 +263,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     const changes = world.updateSpaces(config.proximityRadius)
     if (changes.length === 0) return
 
-    world.broadcast({ type: 'spaces', players: Object.fromEntries(changes.map(({ player, to }) => [player.view.id, to?.id ?? null])) })
+    world.publishSpaces(changes)
     for (const { player, from } of changes) {
       if (from) leftSpace(player.connection, from.id)
       void sendMedia(player)
@@ -266,7 +290,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         return move(loaded.world, player, message.dir, message.seq)
       case 'status':
         loaded.world.setStatus(player, message.status)
-        loaded.world.broadcast({ type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
+        loaded.world.publish(player, { type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
         return spaces(loaded.world)
       case 'media_pass':
         return void sendMedia(player)
@@ -274,7 +298,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         if (player.view.idle === message.idle) return
         player.view.idle = message.idle
         report(connection, message.idle ? 'idle_started' : 'idle_ended')
-        return loaded.world.broadcast({ type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
+        return loaded.world.publish(player, { type: 'presence', id: player.view.id, status: player.view.status, idle: player.view.idle })
       case 'ping':
         return send(connection.socket, { type: 'pong' })
       case 'leave':
@@ -290,7 +314,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     if (!result.ok) return send(player.connection.socket, { type: 'rejected', seq, reason: result.reason, x, y })
 
     send(player.connection.socket, { type: 'moved', id, x, y, dir, room, seq })
-    world.broadcast({ type: 'moved', id, x, y, dir, room }, id)
+    world.publish(player, { type: 'moved', id, x, y, dir, room }, id)
     spaces(world)
   }
 
@@ -299,7 +323,7 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     const loaded = worlds.get(workspaceId)
     const player = loaded?.world.players.get(connection.ticket.userId)
     if (loaded?.world.remove(connection)) {
-      loaded.world.broadcast({ type: 'left', id: connection.ticket.userId })
+      loaded.world.publishLeft(connection.ticket.userId)
       if (player?.space) leftSpace(connection, player.space.id)
       spaces(loaded.world)
     }
@@ -307,10 +331,22 @@ export async function startWorldServer({ config, api, log = console.log, now = D
     if (loaded) scheduleUnload(workspaceId, loaded)
   }
 
+  /** Ends a guest's visit at once, without waiting for their side to close. */
+  function evict(connection: Connection) {
+    for (const state of sockets) if (state.connection === connection) state.connection = null
+    disconnect(connection)
+    close(connection.socket, CloseCode.AccessEnded, 'access_ended')
+  }
+
   // --- Liveness, presence and lifecycle -----------------------------------------------------------
 
   const pingTimer = setInterval(() => {
     for (const state of sockets) {
+      const until = state.connection?.ticket.until
+      if (state.connection && until && until <= now()) {
+        evict(state.connection)
+        continue
+      }
       if (!state.alive) {
         state.socket.terminate()
         continue

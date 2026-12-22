@@ -27,6 +27,8 @@ export interface WorkspaceWorld {
   collision: string[]
   rooms: MapRoom[]
   spawn: { x: number; y: number }
+  /** Guests who may be inside right now; others are disconnected. Missing: not checked (older API). */
+  guests?: string[]
 }
 
 export interface Tile {
@@ -79,18 +81,18 @@ export class Geometry {
     return index === 0 ? null : (this.world.rooms[index - 1] ?? null)
   }
 
-  /** May someone allowed into `allowedRooms` stand on this tile? */
-  canStand(x: number, y: number, allowedRooms: ReadonlySet<string>): boolean {
+  /** May someone allowed into `allowedRooms` (and the hallway, unless they are a guest) stand on this tile? */
+  canStand(x: number, y: number, allowedRooms: ReadonlySet<string>, hallway = true): boolean {
     if (this.isBlocked(x, y)) return false
     const room = this.roomAt(x, y)
-    return room === null || allowedRooms.has(room.id)
+    return room === null ? hallway : allowedRooms.has(room.id)
   }
 
   /**
    * The standable tile closest to `from` (breadth-first), preferring tiles nobody occupies.
    * Used to place arrivals next to each other instead of on top of each other.
    */
-  nearestFree(from: Tile, allowedRooms: ReadonlySet<string>, occupied: ReadonlySet<string> = new Set()): Tile | null {
+  nearestFree(from: Tile, allowedRooms: ReadonlySet<string>, occupied: ReadonlySet<string> = new Set(), hallway = true): Tile | null {
     let fallback: Tile | null = null
     const start = { x: clamp(from.x, 0, this.width - 1), y: clamp(from.y, 0, this.height - 1) }
     const seen = new Set([key(start)])
@@ -98,7 +100,7 @@ export class Geometry {
 
     for (let i = 0; i < queue.length; i++) {
       const tile = queue[i]!
-      if (this.canStand(tile.x, tile.y, allowedRooms)) {
+      if (this.canStand(tile.x, tile.y, allowedRooms, hallway)) {
         if (!occupied.has(key(tile))) return tile
         fallback ??= tile
       }

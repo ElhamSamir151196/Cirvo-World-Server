@@ -62,10 +62,12 @@ export const CloseCode = {
   Replaced: 4002,
   WorldUnavailable: 4003,
   AuthTimeout: 4004,
+  /** A guest's visit is over: the link was revoked or expired, or the room stopped allowing guests. */
+  AccessEnded: 4005,
   RateLimited: 4008,
 } as const
 
-export type ErrorCode = 'bad_message' | 'unauthorized' | 'replaced' | 'world_unavailable' | 'auth_timeout' | 'rate_limited'
+export type ErrorCode = 'bad_message' | 'unauthorized' | 'replaced' | 'world_unavailable' | 'auth_timeout' | 'access_ended' | 'rate_limited'
 
 const DIRECTIONS = new Set(['up', 'down', 'left', 'right'])
 const STATUSES = new Set(['available', 'busy'])

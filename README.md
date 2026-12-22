@@ -132,7 +132,18 @@ key is held. More than 40 frames per second closes the connection.
 | `{"type":"spaces","players":{"<user id>":"<space id>"\|null}}` | Conversations changed (only the players that changed), so apps can show who talks with whom |
 | `{"type":"error","code"}` | Sent just before a close with a 4xxx code (below) |
 
-`Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false, "space": "<space id>"|null }`
+`Player` = `{ "id", "name", "role": "admin"|"mentor"|"student"|"guest"|null, "x", "y", "dir", "room": "<room id>"|null, "status": "available"|"busy", "idle": false, "space": "<space id>"|null }`
+
+### Guests
+
+A guest (from a public guest link) connects the same way with a ticket from
+`POST /api/v1/guest-session/world/ticket`. The ticket carries `guest: true`, one room and `until`:
+
+- they start in that room and can't leave it (`restricted`), not even into the hallway;
+- they only hear about people in the room: someone walking in is `joined`, walking out is `left`;
+- they don't count for attendance;
+- they are disconnected (4005) when `until` passes, or when the API's `guests` list no longer has them
+  (revoked link, room closed to guests; checked every 30 s).
 
 ### 5. Conversations
 
@@ -160,6 +171,7 @@ at `x`/`y`. Other avatars only move on `moved`.
 | 4002 | `replaced` | The same member opened the office elsewhere | Don't reconnect automatically; say so |
 | 4003 | `world_unavailable` | Workspace not found / removed | Go back to the workspace list |
 | 4004 | `auth_timeout` | No `auth` within 5 seconds | Reconnect |
+| 4005 | `access_ended` | A guest's visit is over | Don't reconnect; say so |
 | 4008 | `rate_limited` | Too many frames | Reconnect, and send less |
 
 Any other drop (network): reconnect with a new ticket, backing off (1 s, 2 s, 4 s … up to 30 s).
@@ -170,7 +182,7 @@ Authenticated with `Authorization: Bearer {WORLD_SERVICE_KEY}`; not for apps.
 
 | Endpoint | Used for |
 |---|---|
-| `GET /api/v1/internal/world/workspaces/{id}` | Map, rooms and the organization's heartbeat interval when a world loads, then every 30 s |
+| `GET /api/v1/internal/world/workspaces/{id}` | Map, rooms, the organization's heartbeat interval and the `guests` who may be inside, when a world loads, then every 30 s |
 | `POST /api/v1/internal/world/presence` | `{ events: [{ event_id, user_id, organization_id, connection_id, type }] }` in batches |
 | `POST /api/v1/internal/world/media/left` | `{ events: [{ user_id, organization_id, workspace_id, space }] }`: disconnect them from that media room |
 
