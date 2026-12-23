@@ -22,6 +22,8 @@ export type ClientMessage =
   | { type: 'react'; emoji: Reaction }
   /** Raise / lower your hand. */
   | { type: 'hand'; up: boolean }
+  /** A fresh ticket for this connection: an admin just let you into a room. */
+  | { type: 'access'; ticket: string }
 
 export const REACTIONS = ['👍', '❤️', '👏', '😂', '🎉', '😮'] as const
 export type Reaction = (typeof REACTIONS)[number]
@@ -101,6 +103,8 @@ export type ServerMessage =
   | { type: 'reaction'; id: string; emoji: Reaction }
   /** Someone raised or lowered their hand (yours too). */
   | { type: 'hand'; id: string; hand: number | null }
+  /** Your fresh ticket counts from now on (answer to `access`). */
+  | { type: 'access'; rooms: string[] }
   | { type: 'pong' }
   | { type: 'error'; code: ErrorCode }
 
@@ -137,7 +141,8 @@ export function parseClientMessage(raw: string): ClientMessage | null {
 
   switch (message.type) {
     case 'auth':
-      return typeof message.ticket === 'string' && message.ticket.length > 0 && message.ticket.length < 4096 ? { type: 'auth', ticket: message.ticket } : null
+    case 'access':
+      return typeof message.ticket === 'string' && message.ticket.length > 0 && message.ticket.length < 4096 ? { type: message.type, ticket: message.ticket } : null
     case 'move':
       return typeof message.dir === 'string' && DIRECTIONS.has(message.dir) && Number.isSafeInteger(message.seq)
         ? { type: 'move', dir: message.dir as Direction, seq: message.seq as number }

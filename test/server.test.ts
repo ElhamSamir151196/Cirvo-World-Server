@@ -505,6 +505,30 @@ describe('guests', () => {
     expect(await second.client.next('recording')).toEqual({ type: 'recording', recording: null })
   })
 
+  it('opens a room with a fresh ticket, without leaving the office', async () => {
+    const { client, welcome } = await enter()
+    const right = welcome.players[0]!.x < 5 ? ['right'] : []
+    await walk(client, right)
+    client.send({ type: 'move', dir: 'up', seq: 90 })
+    expect(await client.next('rejected')).toMatchObject({ seq: 90 })
+
+    client.send({ type: 'access', ticket: await ticket({ rooms: [STUDIO, BOARD] }) })
+    expect(await client.next('access')).toEqual({ type: 'access', rooms: [STUDIO, BOARD] })
+    client.send({ type: 'move', dir: 'up', seq: 91 })
+    expect(await client.next('moved', (message) => message.seq === 91)).toMatchObject({ room: BOARD })
+    expect(client.closed).toBeNull()
+  })
+
+  it("doesn't take someone else's ticket or a guest's", async () => {
+    const nour = await enter()
+    nour.client.send({ type: 'access', ticket: await ticket({ sub: 'user-omar', rooms: [BOARD] }) })
+    expect(await nour.client.whenClosed()).toMatchObject({ code: CloseCode.Unauthorized })
+
+    const guest = await enter(visitor)
+    guest.client.send({ type: 'access', ticket: await ticket({ sub: 'guest-nadia', rooms: [STUDIO] }) })
+    expect(await guest.client.whenClosed()).toMatchObject({ code: CloseCode.Unauthorized })
+  })
+
   it('stops a recording when the room no longer allows it', async () => {
     await server.close()
     await start({ refreshIntervalMs: 60 })

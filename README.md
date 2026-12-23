@@ -112,6 +112,7 @@ A ticket is used once: ask for a new one for every (re)connection.
 | `{"type":"idle","idle":true\|false}` | No keyboard / mouse / touch for a while (the web app uses 5 minutes); reported to attendance as idle time |
 | `{"type":"ping"}` | Answered with `{"type":"pong"}` (optional; the server also uses WebSocket pings) |
 | `{"type":"leave"}` | Leave the office (the server closes with 1000) |
+| `{"type":"access","ticket"}` | A fresh ticket for the same member and workspace, after an admin let you into a room. Answered with `{"type":"access","rooms"}`; from then on you may enter those rooms. A ticket that doesn't fit closes the connection (4001) |
 | `{"type":"media_pass"}` | A fresh pass for your current conversation (answered with `media`) |
 | `{"type":"record","on":true}` | Start / stop recording the room you are in. The recording is made by your app; this makes sure everyone in the room is told |
 | `{"type":"chat","text":"Hello"}` | A message to the people in your room (1–500 characters after trimming; at most 8 in 10 seconds) |
@@ -132,6 +133,7 @@ key is held. More than 40 frames per second closes the connection.
 | `{"type":"rejected","seq","reason","x","y"}` | Your step `seq` was refused: `blocked`, `restricted` (room not allowed) or `too_fast`; `x`/`y` is where you really are |
 | `{"type":"presence","id","status","idle"}` | Someone's status or idle state changed |
 | `{"type":"world_updated","version"}` | The map or rooms changed: reload `GET …/world` |
+| `{"type":"access","rooms":[…]}` | Your fresh ticket counts: the rooms you may enter now (answer to `access`) |
 | `{"type":"media","space":{"id","kind":"nearby"\|"room","room","pass"}\|null}` | To you only: the conversation you are in now (`null` = none). Trade `pass` (valid 60 s) at `POST /api/v1/media/token` and connect to LiveKit; on `null` disconnect |
 | `{"type":"spaces","players":{"<user id>":"<space id>"\|null}}` | Conversations changed (only the players that changed), so apps can show who talks with whom |
 | `{"type":"chat","id","from","name","room","text","at"}` | A message in the room you are in (your own too); `at` is the server time in ms. Live only: nothing is stored, and people who come in later don't get it |

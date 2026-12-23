@@ -308,6 +308,8 @@ export async function startWorldServer({ config, api, log = console.log, now = D
         return react(loaded.world, player, message.emoji)
       case 'hand':
         return loaded.world.setHand(player, message.up, now())
+      case 'access':
+        return void updateAccess(connection, message.ticket)
       case 'media_pass':
         return void sendMedia(player)
       case 'idle':
@@ -322,6 +324,18 @@ export async function startWorldServer({ config, api, log = console.log, now = D
       case 'auth':
         return close(connection.socket, CloseCode.BadMessage, 'bad_message')
     }
+  }
+
+  /** Which rooms they may enter changed: a fresh ticket replaces the old one, without leaving the office. */
+  async function updateAccess(connection: Connection, token: string) {
+    const ticket = await tickets.verify(token)
+    const { userId, workspaceId, organizationId, guest } = connection.ticket
+    // The app reconnects with a new ticket after this.
+    if (!ticket || guest || ticket.guest || ticket.userId !== userId || ticket.workspaceId !== workspaceId || ticket.organizationId !== organizationId) {
+      return close(connection.socket, CloseCode.Unauthorized, 'unauthorized')
+    }
+    connection.ticket = ticket
+    send(connection.socket, { type: 'access', rooms: [...ticket.rooms] })
   }
 
   /** Passes a message on to the room. Nothing is kept: people who come in later don't see it. */
